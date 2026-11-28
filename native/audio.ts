@@ -37,7 +37,6 @@ export function loadSfx(): void {
     loadClip(`sfx/${name}.opus`).then((c) => { clips.set(name, c); }, (e: unknown) => console.warn(`sfx ${name}: ${String(e)}`));
   }
   for (const f of SCALE) for (const k of [1, 2]) {
-    renderNote(f * k).then((c) => { notes.set(f * k, c); }, (e: unknown) => console.warn(`note ${f * k}: ${String(e)}`));
   }
 }
 export function setOnCaption(cb: (type: string, detail: { combo?: number }) => void): void { onCaption = cb; }
@@ -98,7 +97,17 @@ export function setPaused(on: boolean): void {
 
 /** Each frame, once the mixer runs: the ambience once its clip is in, then the
  * stem's next notes by mixer time (a pair's second 0.22 s later, scheduled). */
+let __bedsStarted = false;
+function startBeds(): void {
+  if (__bedsStarted) return;
+  __bedsStarted = true;
+  void (async () => {
+      renderNote(f * k).then((c) => { notes.set(f * k, c); }, (e: unknown) => console.warn(`note ${f * k}: ${String(e)}`));
+  })();
+}
+
 export function update(): void {
+  startBeds();
   if (context.state !== "running") return; // starting sound still waits for the mixer
   try {
     if (ambienceKind && !ambience) {

@@ -8,3 +8,7 @@ test-results/
 knownissues.md
 # Unused by the game (an authored model the stage never loaded).
 assets/throwing-knife.glb
+
+# Monolith locale tables. The game loads assets/l10n/<kind>/<locale>.json.
+assets/localization/common.json
+assets/strings.json
