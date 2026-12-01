@@ -36,8 +36,6 @@ export function loadSfx(): void {
   for (const name of new Set([...Object.values(SAMPLES), ...Object.values(AMBIENCE)])) {
     loadClip(`sfx/${name}.opus`).then((c) => { clips.set(name, c); }, (e: unknown) => console.warn(`sfx ${name}: ${String(e)}`));
   }
-  for (const f of SCALE) for (const k of [1, 2]) {
-  }
 }
 export function setOnCaption(cb: (type: string, detail: { combo?: number }) => void): void { onCaption = cb; }
 
@@ -95,17 +93,19 @@ export function setPaused(on: boolean): void {
   try { ambience.fade(on ? 0 : 0.6 * LEVEL.ambience, 0.3); } catch { ambience = null; }
 }
 
-/** Each frame, once the mixer runs: the ambience once its clip is in, then the
- * stem's next notes by mixer time (a pair's second 0.22 s later, scheduled). */
 let __bedsStarted = false;
 function startBeds(): void {
   if (__bedsStarted) return;
   __bedsStarted = true;
   void (async () => {
+    for (const f of SCALE) for (const k of [1, 2]) {
       renderNote(f * k).then((c) => { notes.set(f * k, c); }, (e: unknown) => console.warn(`note ${f * k}: ${String(e)}`));
+    }
   })();
 }
 
+/** Each frame, once the mixer runs: the ambience once its clip is in, then the
+ * stem's next notes by mixer time (a pair's second 0.22 s later, scheduled). */
 export function update(): void {
   startBeds();
   if (context.state !== "running") return; // starting sound still waits for the mixer
