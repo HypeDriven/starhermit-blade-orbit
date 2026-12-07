@@ -132,7 +132,7 @@ export function syncState(): "offline" | "saving" | "synced" | "error" {
 export function flush(): void { void saves.flush().catch(() => undefined); }
 
 // --- the game's settings -----------------------------------------------------------------
-export interface Settings { captions: boolean; palette: string; leftHanded: boolean; holdToAim: boolean; timingAssist: boolean; haptics: boolean; [key: string]: unknown }
+export interface Settings { captions: boolean; palette: string; leftHanded: boolean; holdToAim: boolean; timingAssist: boolean; haptics: boolean; blade: string; [key: string]: unknown }
 export const settings: Settings = { ...M.DEFAULT_SETTINGS };
 const settingsListeners = new Set<() => void>();
 export function onSettingsChange(fn: () => void): void { settingsListeners.add(fn); }

@@ -37,7 +37,7 @@ import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { requestSignIn } from "starhermit:platform";
 import { TextureLoader, type Texture } from "starhermit:scene";
-import { JOURNEY } from "../js/content.js";
+import { BLADES, BOSSES, JOURNEY, bladeUnlocked } from "../js/content.js";
 import { PALETTES } from "../js/migrate.js";
 import { SIM_FPS } from "../js/rules.js";
 import { t } from "./i18n.ts";
@@ -47,7 +47,8 @@ import {
   achievementName, app, canAssist, closeOverlay, contentName, describeMechanics, doHint, doThrow, doUndo, hasResumableSnapshot,
   headlineForReason, hintText, leaveToTitle, nextStage, openDaily, openLeaderboard, openModes, pause, pickJourney, pickMode,
   progression, replayTutorials, resetProgress, restart, resume, resumeSnapshot, session, settings, showOverlay, showScreen,
-  startSession, toast, totalOf, tutorialStepText, setupDuration, modeCards, type Content, type ScreenName,
+  startSession, toast, totalOf, tutorialStepText, setupDuration, modeCards, type Content, type OrbitState, type ScreenName,
+  bladeName, canEquip, chooseBlade, closeArmory, contractText, openArmory, selectedBlade,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -172,6 +173,7 @@ function firstLabel(name: ScreenName): string | null {
     case "modes": return modeCards()[0]?.name ?? t("btn.back");
     case "journey": return t("jcell.aria", { n: 1, name: contentName(JOURNEY[0] as Content) }) + ((progression.journeyStars[JOURNEY[0]!.id] ?? 0) ? t("jcell.stars", { s: progression.journeyStars[JOURNEY[0]!.id]! }) : "");
     case "setup": return t("btn.begin");
+    case "armory": return null;
     case "results": return app.results?.nextStage && app.results.report.won ? t("btn.next") : t("btn.retry");
     case "pause": return t("btn.resumePlay");
     case "help": case "leaderboard": return t("btn.back");
@@ -200,6 +202,7 @@ function drawScreensImmediate(): void {
     case "modes": modesScreen(L); break;
     case "journey": journeyScreen(L); break;
     case "setup": setupScreen(L); break;
+    case "armory": armoryScreen(L); break;
     case "leaderboard": leaderboardScreen(L); break;
     case "results": resultsScreen(L); break;
     case "pause": pauseScreen(L); break;
@@ -259,7 +262,7 @@ function topbar(L: Layout): void {
 // ------------------------------------------------------------------ HUD
 function hud(L: Layout): void {
   const s = session!;
-  const st = s.state;
+  const st: OrbitState = s.state;
   const c = s.content as Content;
   const left = !!settings.leftHanded;
   const railW = L.wide ? 240 : L.shortLand ? 150 : 0;
@@ -271,7 +274,7 @@ function hud(L: Layout): void {
   if (railW) {
     ui.place("rail-left", { anchor: "top-start", x: 0, y: playY }, () => {
       ui.style(__l10nStyle("rail-heading")).label(t("rail.objective").toUpperCase());
-      para(t("rail.objectiveV", { goal: st.goal, done: st.embedded, left: st.goal - st.embedded }), railW - (L.wide ? 32 : 16), "rail-objective", "rail-objective");
+      para(t("rail.objectiveV", { goal: st.goal, done: st.embedded, left: Math.max(0, st.goal - st.embedded) }), railW - (L.wide ? 32 : 16), "rail-objective", "rail-objective");
       ui.style(__l10nStyle("rail-heading"), __l10nStyle({ margin: { top: 12 } })).label(t("rail.stage").toUpperCase());
       para(contentName(c), railW - (L.wide ? 32 : 16), "rail-dim", "rail-stage");
     }, { style: "rail", width: railW, height: pfH, spacing: 5, ...(L.shortLand ? { padding: 8, text: { size: 13.6 } } : {}) });
@@ -296,6 +299,10 @@ function hud(L: Layout): void {
     ["hud-combo", t("hud.combo"), st.comboStreak > 1 ? `x${st.comboStreak}` : "—", "hud-value"],
     ["hud-misses", t("hud.misses"), `${st.misses} / ${st.missesAllowed}`, "hud-value"],
   ];
+  if (c.fruits?.length) stats.push(["hud-fruit", t("orbit.fruitStat", null, "Fruit"), String(st.fruitHits ?? 0), "hud-value"]);
+  if (c.contract?.perfect) stats.push(["hud-perfect", t("orbit.perfectStat", null, "Perfect"), `${st.perfectHits ?? 0} / ${c.contract.perfect}`, "hud-value"]);
+  if (c.contract?.fruitStreak) stats.push(["hud-streak", t("orbit.streakStat", null, "Fruit streak"), `${st.fruitStreak ?? 0} / ${c.contract.fruitStreak}`, "hud-value"]);
+  if (c.contract?.maxThrows) stats.push(["hud-throws", t("orbit.throwsStat", null, "Throws"), `${st.commandCount} / ${c.contract.maxThrows}`, "hud-value"]);
   if (st.timeLimitTicks) stats.push(["hud-timer", t("hud.time"), t("hud.timer", { n: Math.floor(Math.max(0, st.timeLimitTicks - st.tick) / SIM_FPS) }), "hud-value"]);
   const compact = L.portrait || L.narrow;
   const gap = compact ? 8.8 : 14.4;
@@ -398,6 +405,7 @@ function hud(L: Layout): void {
 
   // --- the wheel's framing: the playfield (the browser build's canvas, between
   // the top bar and the rails) and the HUD bands over it
+  app.toastBottom = Math.ceil(bottomH) + 4;
   render.setPlayfield({ x: L.ox + pfX, y: L.oy + playY, w: pfW, h: pfH, W: L.W, H: L.H }, {
     top: Math.min(0.45, Math.max(0, stripBottom - playY) / pfH),
     bottom: L.shortLand ? 0 : Math.min(0.4, bottomH / pfH),
@@ -444,6 +452,7 @@ function titleScreen(L: Layout): void {
       { id: "btn-journey", text: t("btn.journey"), act: () => showScreen("journey") },
       { id: "btn-tutorial", text: t("btn.tutorial"), act: () => openModes("tutorial") },
       { id: "btn-title-settings", text: t("btn.settings"), act: () => showOverlay("settings") },
+      { id: "btn-armory", text: t("orbit.armory", null, "Armory"), act: () => openArmory() },
     );
     const link = platform.inviteLink();
     if (link) {
@@ -493,7 +502,7 @@ function cardGrid(label: string, inner: number, cards: { id: string; title: stri
 function modesScreen(L: Layout): void {
   const cards = modeCards();
   screen("modes", L, 52 * REM, (w) => {
-    h2(t("modes.title"), "modes-heading");
+    h2(app.modeList === "contracts" ? t("orbit.contracts", null, "Contracts") : t("modes.title"), "modes-heading");
     cardGrid("mode-list", w, cards.map((m) => ({ id: `mode-${m.id}`, title: m.name, body: m.description, meta: m.meta, done: m.done, act: () => pickMode(m.id) })));
     footer("modes-footer", [{ id: "btn-modes-back", text: t("btn.back"), style: ["btn", "btn-ghost"], act: back }], w);
   });
@@ -503,6 +512,7 @@ function journeyScreen(L: Layout): void {
   screen("journey", L, 52 * REM, (w) => {
     h2(t("journey.title"), "journey-heading");
     para(t("journey.sub"), w, "panel-sub", "journey-sub");
+    para(t("orbit.bossSchedule", null, "A boss wheel guards every fifth stage."), w, "panel-sub", "journey-bosses");
     const gap = 8;
     const min = 4.6 * REM;
     const cols = Math.max(1, Math.floor((w + gap) / (min + gap)));
@@ -548,16 +558,21 @@ function setupScreen(L: Layout): void {
     h2(t("setup.title"), "setup-heading");
     ui.style(__l10nStyle("panel-h3")).id("setup-name").label(contentName(c));
     para(describeMechanics(c), w, "panel-sub", "setup-mech");
+    const contract = contractText(c);
+    if (contract) para(contract, w, "panel-sub", "setup-contract");
     const blades = (c.preplaced || []).filter((x) => x.type === "blade").length;
     const markers = (c.preplaced || []).filter((x) => x.type === "marker").length;
+    const spikes = (c.preplaced || []).filter((x) => x.type === "spike").length;
     const rows: [string, string][] = [
       [t("setup.goal"), t("setup.goalV", { n: c.goal })],
       [t("setup.misses"), c.missesAllowed === 0 ? t("setup.noMisses") : String(c.missesAllowed)],
-      [t("setup.hazards"), [blades && t(blades > 1 ? "setup.bladesN" : "setup.blades1", { n: blades }), markers && t(markers > 1 ? "setup.sigilsN" : "setup.sigils1", { n: markers })].filter(Boolean).join(", ") || t("setup.none")],
+      [t("setup.hazards"), [blades && t(blades > 1 ? "setup.bladesN" : "setup.blades1", { n: blades }), markers && t(markers > 1 ? "setup.sigilsN" : "setup.sigils1", { n: markers }),
+        spikes && t("orbit.spikeCount", { n: spikes }, `Iron spikes: ${spikes}`)].filter(Boolean).join(", ") || t("setup.none")],
       [t("setup.par"), t("setup.parV", { n: c.par.score })],
       [t("setup.duration"), setupDuration(c)],
       [t("setup.players"), t("setup.playersV")],
     ];
+    if (canEquip(c)) rows.push([t("orbit.blade", null, "Blade"), bladeName(c.blade?.id ?? selectedBlade())]);
     const dtW = Math.min(w * 0.45, Math.max(...rows.map(([k]) => textWidth(k, "setup-dt")), textWidth(t("setup.result"), "setup-dt")));
     const ddW = w - dtW - 16;
     ui.grid("setup-dl", () => {
@@ -570,8 +585,43 @@ function setupScreen(L: Layout): void {
     }, { columns: [{ width: dtW }, { fr: 1 }], gap: { row: 4.8, column: 16 }, width: w });
     footer("setup-footer", [
       { id: "btn-setup-back", text: t("btn.back"), style: ["btn", "btn-ghost"], act: back },
+      ...(canEquip(c) ? [{ id: "btn-setup-armory", text: t("orbit.armory", null, "Armory"), style: ["btn", "btn-ghost"], act: () => openArmory("setup") }] : []),
       { id: "btn-setup-start", text: t("btn.begin"), style: ["btn", "btn-primary"], act: () => startSession(c) },
     ], w);
+  });
+}
+
+function armoryScreen(L: Layout): void {
+  const selected = selectedBlade();
+  screen("armory", L, 42 * REM, (w) => {
+    h2(t("orbit.armory", null, "Armory"), "armory-heading");
+    const n = bladeName(selected);
+    para(t("orbit.activeBlade", { name: n }, `Equipped: ${n}`), w, "panel-sub", "armory-active");
+    flow("armory-nav", [{ id: "btn-armory-back", text: t("btn.back"), style: ["btn", "btn-ghost"], act: closeArmory }], w);
+    cardGrid("armory-list", w, BLADES.map((blade) => {
+      const open = bladeUnlocked(blade.id, progression);
+      const gap = Math.round(blade.halfWidth * 360 / Math.PI);
+      const precision = Math.round(blade.precisionScale * 100);
+      const body = t("orbit.bladeStats", { gap, precision }, `${gap}° slot width · ${precision}% timing window`);
+      let meta = "";
+      if (blade.id === selected) meta = t("orbit.equipped", null, "Equipped");
+      else if (open) meta = t("orbit.equip", null, "Equip");
+      else if (blade.unlock?.boss) {
+        const boss = BOSSES.find((entry) => entry.id === blade.unlock.boss);
+        if (boss) {
+          const name = t(`boss.${boss.id}`, null, boss.name);
+          meta = t("orbit.unlockBoss", { name }, `Clear ${name}`);
+        }
+      } else if (blade.unlock?.stage) {
+        const n = blade.unlock.stage;
+        meta = t("orbit.unlockStage", { n }, `Clear Journey stage ${n}`);
+      } else if (blade.unlock?.xp) {
+        const n = blade.unlock.xp;
+        meta = t("orbit.unlockXp", { n }, `Earn ${n} mastery XP`);
+      }
+      return { id: `armory-${blade.id}`, title: bladeName(blade.id), body, meta, done: blade.id === selected,
+        act: open ? () => chooseBlade(blade.id) : undefined };
+    }));
   });
 }
 
@@ -601,7 +651,9 @@ function resultsScreen(L: Layout): void {
   const r = res.report;
   screen("results", L, 30 * REM, (w) => {
     h2(t("results.title"), "results-heading");
-    para(r.won ? t("r.won") : headlineForReason(r.reason), w, r.won ? "results-won" : "results-lost", "results-headline");
+    const outcome = r.won ? t("r.won") : headlineForReason(r.reason);
+    para(outcome, w, r.won ? "results-won" : "results-lost", "results-headline");
+    if (r.won && res.content.split) para(t("orbit.split", null, "Wheel split!"), w, "results-dim", "results-split");
     const rows: [string, string, number][] = [
       [t("r.embedded"), `${r.embedded} × 100`, r.components.hits],
       [t("r.precision"), "", r.components.precision],
@@ -609,6 +661,7 @@ function resultsScreen(L: Layout): void {
       [t("r.timeBonus"), r.par.ticks ? t("r.par", { n: Math.round(r.par.ticks / SIM_FPS) }) : "", r.components.timeBonus],
       [t("r.missPen"), t(r.misses === 1 ? "r.miss1" : "r.missN", { n: r.misses }), r.components.missPenalty],
     ];
+    if (r.fruitHits) rows.splice(1, 0, [t("orbit.fruitStat", null, "Fruit"), String(r.fruitHits), r.components.fruit ?? 0]);
     const numW = 72;
     ui.grid("results-table", () => {
       for (const [label, note, value] of rows) {
@@ -638,6 +691,10 @@ function resultsScreen(L: Layout): void {
     }
     const best = res.isBest ? t("r.newBest") : res.best ? t("r.best", { n: res.best.total }) : "";
     para(best, w, "results-dim", "results-best");
+    if (res.reward) {
+      const name = bladeName(res.reward);
+      para(t("orbit.reward", { name }, `Blade unlocked: ${name}`), w, "results-dim", "results-reward");
+    }
     if (res.lb) {
       const lb = res.lb;
       para(lb.pending ? t("starhermit.leaderboardPosting") : !lb.posted ? t("starhermit.leaderboardNotPosted") : lb.rank ? t("starhermit.leaderboardRank", { rank: lb.rank }) : t("starhermit.leaderboardPosted"), w, "results-dim", "results-lb");
@@ -647,6 +704,7 @@ function resultsScreen(L: Layout): void {
       { id: "btn-results-retry", text: t("btn.retry"), act: restart },
     ];
     if (r.won && res.nextStage) list.push({ id: "btn-results-next", text: t("btn.next"), style: ["btn", "btn-primary"], act: nextStage });
+    if (res.reward) list.push({ id: "btn-result-armory", text: t("orbit.armory", null, "Armory"), act: () => openArmory("results") });
     footer("results-footer", list, w);
   });
 }

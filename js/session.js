@@ -63,6 +63,7 @@ export class Session {
     const before = this.state.status;
     this.state = advanceTick(this.state, n);
     if (before === 'active' && this.state.status !== 'active') {
+      this.hashes.push({ tick: this.state.tick, hash: hashState(this.state) });
       return this.state.events;
     }
     return [];
@@ -109,15 +110,31 @@ export class Session {
   }
 
   snapshotJson() {
-    return serialize(this.state);
+    return JSON.stringify({
+      checkpoint: 2, state: this.state, commands: this.commands, snapshots: this.snapshots,
+      hashes: this.hashes, commandSeq: this.commandSeq, sessionId: this.sessionId, startedAt: this.startedAt,
+    });
   }
 
   static restore(content, snapshotJson) {
-    const { state, error } = deserialize(snapshotJson);
+    let snapshot;
+    try { snapshot = JSON.parse(snapshotJson); } catch { return null; }
+    const checkpoint = snapshot?.checkpoint === 2 ? snapshot : null;
+    const { state, error } = deserialize(checkpoint ? JSON.stringify(checkpoint.state) : snapshotJson);
     if (error || !state || state.contentId !== content.id) return null;
     const allowUndo = content.kind === 'practice' || content.kind === 'tutorial';
     const s = new Session(content, { allowUndo });
     s.state = state;
+    if (checkpoint && Array.isArray(checkpoint.commands) && Array.isArray(checkpoint.snapshots) &&
+        Array.isArray(checkpoint.hashes) && checkpoint.hashes.length &&
+        Number.isSafeInteger(checkpoint.commandSeq) && typeof checkpoint.sessionId === 'string') {
+      s.commands = checkpoint.commands;
+      s.snapshots = checkpoint.snapshots;
+      s.hashes = checkpoint.hashes;
+      s.commandSeq = checkpoint.commandSeq;
+      s.sessionId = checkpoint.sessionId;
+      if (Number.isFinite(checkpoint.startedAt)) s.startedAt = checkpoint.startedAt;
+    }
     return s;
   }
 }
@@ -146,8 +163,11 @@ export function verifyReplay(envelope) {
     if (error) mismatches.push(`command-${cmd.id}:${error}`);
     state = next;
   }
+  if (Number.isSafeInteger(envelope.result?.ticks) && envelope.result.ticks > state.tick && state.timeLimitTicks > 0) {
+    state = advanceTick(state, Math.min(envelope.result.ticks, state.timeLimitTicks) - state.tick);
+  }
   const finalHash = hashState(state);
-  const lastRecorded = (envelope.hashes || [])[envelope.hashes.length - 1];
+  const lastRecorded = (envelope.hashes || []).at(-1);
   if (lastRecorded && lastRecorded.hash !== finalHash) mismatches.push('final-hash');
   const report = scoreReport(state);
   if (envelope.result && report.total !== envelope.result.total) mismatches.push('score');
@@ -194,6 +214,9 @@ export function mergeCloudDocs(local, remote) {
   progression.journeyStars = maxMap(lp.journeyStars, rp.journeyStars);
   progression.dailyDone = maxMap(lp.dailyDone, rp.dailyDone);
   progression.tutorialsDone = { ...(rp.tutorialsDone || {}), ...(lp.tutorialsDone || {}) };
+  if (lp.bossClears || rp.bossClears) progression.bossClears = Object.fromEntries(
+    [...Object.entries(rp.bossClears || {}), ...Object.entries(lp.bossClears || {})].filter(([, cleared]) => cleared === true));
+  if (lp.contractsDone || rp.contractsDone) progression.contractsDone = maxMap(lp.contractsDone, rp.contractsDone);
   progression.cosmetics = [...new Set([...(lp.cosmetics || []), ...(rp.cosmetics || [])])];
   const scores = { ...((remote && remote.scores) || {}) };
   for (const [id, e] of Object.entries((local && local.scores) || {})) {
@@ -262,7 +285,7 @@ export const store = {
     return {
       journeyUnlocked: 1, journeyStars: {}, tutorialsDone: {},
       masteryXp: 0, totalThrows: 0, totalEmbeds: 0, sessionsPlayed: 0,
-      dailyDone: {}, cosmetics: ['ember-oak'],
+      dailyDone: {}, bossClears: {}, contractsDone: {}, cosmetics: ['ember-oak'],
       ...load(LS_KEYS.progression, {}),
     };
   },
@@ -289,7 +312,7 @@ export const store = {
     return true;
   },
 
-  saveSnapshot(contentId, json) { save(LS_KEYS.snapshot, { contentId, json }); },
+  saveSnapshot(contentId, json, content) { save(LS_KEYS.snapshot, { contentId, json, content }); },
   loadSnapshot() { return load(LS_KEYS.snapshot, null); },
   clearSnapshot() { save(LS_KEYS.snapshot, null); },
 

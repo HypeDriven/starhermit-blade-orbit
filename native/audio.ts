@@ -21,12 +21,13 @@ const LEVEL = { music: 0.7, effects: 0.9, ambience: 0.5 };
 /** Logical event → authored sample basename (sfx/<name>.opus, see sfx/manifest.json). */
 const SAMPLES: Record<string, string> = {
   throw: "blade-throw", embed: "blade-embed", "miss-blade": "steel-clang", "miss-marker": "sigil-ward",
+  fruit: "combo-chime", "miss-spike": "steel-clang", "miss-armor": "sigil-ward",
   win: "stage-win", lose: "stage-lose", click: "ui-click", undo: "ui-undo", pause: "ui-pause", hint: "ui-hint",
   tick: "countdown-tick", go: "countdown-go", achievement: "achievement-chime", combo: "combo-chime",
 };
 /** Theme ambience kind → authored loop. */
 const AMBIENCE: Record<string, string> = { hearth: "ambience-hearth", wind: "ambience-wind", chimes: "ambience-chimes" };
-const CAPTIONED = new Set(["throw", "embed", "miss-blade", "miss-marker", "win", "lose", "tick", "go", "achievement", "combo"]);
+const CAPTIONED = new Set(["throw", "embed", "miss-blade", "miss-marker", "miss-spike", "miss-armor", "fruit", "win", "lose", "tick", "go", "achievement", "combo"]);
 
 const clips = new Map<string, AudioClip>();
 let onCaption: ((type: string, detail: { combo?: number }) => void) | null = null;

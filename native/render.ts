@@ -38,19 +38,36 @@ import {
 } from "starhermit:scene";
 import type { Material, Object3D, Texture } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { makeRng, rotationAt, TAU } from "../js/rules.js";
+import { armorWorldAngle, BLADE_HALF, makeRng, rotationAt, TAU } from "../js/rules.js";
 import { themeById } from "../js/content.js";
-import { bladeGeometry } from "./geometry.ts";
+import { armorGeometry, bladeGeometry, wheelHalfGeometry } from "./geometry.ts";
 import { particleCap, type Budget, type Look } from "./quality.ts";
 
 type Theme = ReturnType<typeof themeById>;
 type Rng = ReturnType<typeof makeRng>;
-interface Slot { angle: number; type: string; embedded?: boolean }
-export interface ViewState { rotation: Record<string, number>; tick: number; slots: Slot[] }
-interface Content { seed: string; theme: string; preplaced?: { deg: number; type: string }[] }
+interface Slot { angle: number; type: string; embedded?: boolean; halfWidth?: number }
+interface Fruit { angle: number; bonus: number }
+interface Armor { angle: number; halfWidth: number; ratio: number; phase: number }
+export interface ViewState {
+  rotation: Record<string, number>;
+  tick: number;
+  slots: Slot[];
+  fruits?: Fruit[];
+  armor?: Armor[];
+  blade?: { halfWidth: number };
+}
+interface Content {
+  seed: string;
+  theme: string;
+  preplaced?: { deg: number; type: string }[];
+  fruits?: { deg: number; bonus?: number }[];
+  armor?: { deg: number; halfWidth: number; ratio?: number; phase?: number }[];
+}
 interface RulesEvent { type: string; angle?: number; blockedBy?: string }
 
 const PI = Math.PI;
+const NORMAL_FLIGHT_SECONDS = 0.12;
+const REDUCED_FLIGHT_SECONDS = 0.02;
 
 // Authored framing constants (no magic offsets scattered through code)
 const FRAMING = {
@@ -78,9 +95,13 @@ const _m = new Matrix4();
 // scene graph roots
 const envGroup = new Group();
 const wheelGroup = new Group(); // rotates with sim rotation
+const armorGroup = new Group();
+const brokenWheelGroup = new Group();
 const stageGroup = new Group(); // static gameplay dressing
 const fxGroup = new Group();
 wheelGroup.position.set(0, 0.1, 0);
+armorGroup.position.copy(wheelGroup.position);
+brokenWheelGroup.position.copy(wheelGroup.position);
 
 let keyLight: DirectionalLight | null = null;
 let accentLight: PointLight | null = null;
@@ -93,6 +114,16 @@ let embers: Points | null = null;
 let emberSeeds: { speed: number; phase: number; sway: number }[] = [];
 let particles: ParticlePool | null = null;
 const embeddedViews: Group[] = [];
+const fruitViews = new Map<number, Group>();
+const armorViews: { plate: Armor; group: Group }[] = [];
+interface Fracture {
+  age: number;
+  angle: number;
+  halves: { mesh: Mesh<Material[]>; side: -1 | 1 }[];
+}
+let fracture: Fracture | null = null;
+let splitAt: { time: number; angle: number } | null = null;
+let edgeMaterial: Material | null = null;
 interface Flying { mesh: Group; t: number; duration: number; willEmbed: boolean; deflect: { vx: number; vy: number; vz: number; spin: number } | null; done?: boolean }
 let flyingBlades: Flying[] = [];
 const shake = { amp: 0, t: 0 };
@@ -318,6 +349,7 @@ function mergedBladeGeometry(): BufferGeometry {
   return out;
 }
 let bladeMats: { merged: Material; blade: Material; handle: Material; guard: Material } | null = null;
+let fruitMats: { rind: Material; leaf: Material } | null = null;
 function getBladeMats(): NonNullable<typeof bladeMats> {
   if (bladeMats) return bladeMats;
   const merged = BUD.material === "lambert"
@@ -366,6 +398,92 @@ function makeMarkerMesh(angle: number): Group {
   const r = FRAMING.bladeOrbitRadius;
   group.position.set(Math.cos(angle) * r, Math.sin(angle) * r, 0.02);
   return group;
+}
+
+function makeSpikeMesh(angle: number): Group {
+  const group = new Group();
+  const iron = new Mesh(new CylinderGeometry(0, 0.11, 0.46, 4), metalMat({ color: 0xadbcca, metalness: 0.82, roughness: 0.5 }));
+  const collar = new Mesh(new BoxGeometry(0.235, 0.105, 0.11), metalMat({ color: 0x393d44, metalness: 0.8, roughness: 0.57 }));
+  collar.position.y = -0.17;
+  iron.castShadow = collar.castShadow = true;
+  group.add(iron, collar);
+  const r = 1.22;
+  group.position.set(Math.cos(angle) * r, Math.sin(angle) * r, 0.15);
+  group.rotation.z = angle - PI / 2;
+  return group;
+}
+
+function makeFruitMesh(angle: number): Group {
+  const group = new Group();
+  fruitMats ??= {
+    rind: surfaceMat({ color: 0xffa52b, roughness: 0.53 }),
+    leaf: surfaceMat({ color: 0x74b44d, roughness: 0.64 }),
+  };
+  const rind = new Mesh(new SphereGeometry(0.14, 10, 8), fruitMats.rind);
+  rind.scale.set(0.83, 1.05, 0.77);
+  const leaf = new Mesh(new SphereGeometry(0.09, 6, 4), fruitMats.leaf);
+  leaf.scale.set(1, 0.32, 0.19);
+  leaf.rotation.z = PI / 4;
+  leaf.position.set(0.05, 0.145, 0.015);
+  group.add(rind, leaf);
+  const r = FRAMING.wheelRadius + 0.012;
+  group.position.set(Math.cos(angle) * r, Math.sin(angle) * r, 0.18);
+  group.rotation.z = angle - PI / 2;
+  return group;
+}
+
+function makeArmorMesh(plate: Armor, layer: number): Group {
+  const group = new Group();
+  const fixed = plate.ratio === 1;
+  const twin = plate.ratio < 0;
+  const inner = twin ? 1.34 : fixed ? 1.21 : 1.28;
+  const outer = twin ? 1.55 : 1.565;
+  const material = metalMat({
+    color: twin ? 0x855eaa : fixed ? 0x416f93 : 0xaeb7bd,
+    roughness: 0.5, metalness: 0.62, envMapIntensity: 0.57,
+  });
+  const plateMesh = new Mesh(armorGeometry(inner, outer, plate.halfWidth, !fixed && !twin), material);
+  plateMesh.castShadow = true;
+  group.add(plateMesh);
+  const band = new Mesh(new RingGeometry(outer - 0.055, outer - 0.024, 20, 1, -plate.halfWidth, plate.halfWidth * 2),
+    keep(new MeshBasicMaterial({ color: twin ? 0xc9a5f0 : fixed ? 0x83c9fd : 0xe6f2f5 })));
+  band.position.z = 0.003;
+  group.add(band);
+  if (twin) group.add(new Mesh(armorGeometry(1.15, 1.26, plate.halfWidth, false), material));
+  // Independently rotating plates can coincide. Stagger their faces in depth.
+  group.position.z = 0.27 + layer * 0.02;
+  return group;
+}
+
+function syncFruits(fruits: readonly Fruit[]): void {
+  const angles = new Set(fruits.map((fruit) => fruit.angle));
+  for (const [angle, mesh] of fruitViews) {
+    if (angles.has(angle)) continue;
+    wheelGroup.remove(mesh);
+    disposeGroup(mesh);
+    fruitViews.delete(angle);
+  }
+  for (const fruit of fruits) {
+    if (fruitViews.has(fruit.angle)) continue;
+    const mesh = makeFruitMesh(fruit.angle + FRAMING.contactWorldAngle);
+    fruitViews.set(fruit.angle, mesh);
+    wheelGroup.add(mesh);
+  }
+}
+
+function syncArmor(plates: readonly Armor[]): void {
+  if (plates.length === armorViews.length && plates.every((plate, i) => {
+    const previous = armorViews[i]!.plate;
+    return plate.angle === previous.angle && plate.ratio === previous.ratio &&
+      plate.halfWidth === previous.halfWidth && plate.phase === previous.phase;
+  })) return;
+  disposeGroup(armorGroup);
+  armorViews.length = 0;
+  for (const plate of plates) {
+    const group = makeArmorMesh(plate, armorViews.length);
+    armorViews.push({ plate, group });
+    armorGroup.add(group);
+  }
 }
 
 // ---------------------------------------------------------------- particle pool
@@ -455,11 +573,17 @@ function disposeGroup(g: Object3D): void {
   g.clear();
 }
 function clearAll(): void {
-  for (const g of [envGroup, stageGroup, wheelGroup, fxGroup]) disposeGroup(g);
+  for (const g of [envGroup, stageGroup, wheelGroup, armorGroup, brokenWheelGroup, fxGroup]) disposeGroup(g);
   for (const m of made) m.dispose();
   made = [];
   bladeMats = null;
+  fruitMats = null;
   embeddedViews.length = 0;
+  fruitViews.clear();
+  armorViews.length = 0;
+  fracture = null;
+  splitAt = null;
+  wheelGroup.visible = armorGroup.visible = true;
   flyingBlades = [];
   particles = null;
   embers = null;
@@ -468,13 +592,14 @@ function clearAll(): void {
   keyLight = null;
   accentLight = null;
   faceMaterial = null;
+  edgeMaterial = null;
 }
 
 function setup(): void {
   built = true;
   // The stand and the standby blade never move (still scenery, host API 1.49 STATIC_SYNC).
   stageGroup.movable = false;
-  scene.add(envGroup, stageGroup, wheelGroup, fxGroup);
+  scene.add(envGroup, stageGroup, wheelGroup, armorGroup, brokenWheelGroup, fxGroup);
   renderer.camera = camera;
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -651,9 +776,16 @@ function buildWheel(c: Content): void {
 
   // preplaced slots: blades & protected markers (shape + color redundancy)
   for (const slot of c.preplaced ?? []) {
-    if (slot.type === "marker") wheelGroup.add(makeMarkerMesh(localAngle(slot.deg)));
-    else wheelGroup.add(makeBladeMesh(localAngle(slot.deg), false));
+    const angle = localAngle(slot.deg);
+    if (slot.type === "marker") wheelGroup.add(makeMarkerMesh(angle));
+    else if (slot.type === "spike") wheelGroup.add(makeSpikeMesh(angle));
+    else wheelGroup.add(makeBladeMesh(angle, false));
   }
+  syncFruits((c.fruits ?? []).map((fruit) => ({ angle: fruit.deg * PI / 180, bonus: fruit.bonus ?? 0 })));
+  syncArmor((c.armor ?? []).map((plate) => ({
+    angle: plate.deg * PI / 180, halfWidth: plate.halfWidth, ratio: plate.ratio ?? 1, phase: (plate.phase ?? 0) * PI / 180,
+  })));
+  edgeMaterial = surfaceMat({ color: 0xc58a48, roughness: 0.82, envMapIntensity: 0.36 });
 
   // stand holding the wheel
   const standMat = surfaceMat({ color: t.woodDark, roughness: 0.85, envMapIntensity: 0.3 });
@@ -797,6 +929,9 @@ export function setReticleMode(mode: string): void {
 export function syncState(state: ViewState): void {
   lastState = state;
   if (!built || !content) return;
+  syncFruits(state.fruits ?? []);
+  syncArmor(state.armor ?? []);
+  if (standbyBlade) standbyBlade.scale.x = (state.blade?.halfWidth ?? BLADE_HALF) / BLADE_HALF;
   const embedded = state.slots.filter((s) => s.embedded);
   while (embeddedViews.length > embedded.length) {
     const v = embeddedViews.pop()!;
@@ -804,8 +939,9 @@ export function syncState(state: ViewState): void {
     disposeGroup(v);
   }
   for (let i = embeddedViews.length; i < embedded.length; i++) {
-    const deg = (embedded[i]!.angle * 180) / PI;
-    const mesh = makeBladeMesh(localAngle(deg), false);
+    const slot = embedded[i]!;
+    const mesh = makeBladeMesh(slot.angle + FRAMING.contactWorldAngle, false);
+    mesh.scale.x = (slot.halfWidth ?? state.blade?.halfWidth ?? BLADE_HALF) / BLADE_HALF;
     wheelGroup.add(mesh);
     embeddedViews.push(mesh);
   }
@@ -822,11 +958,49 @@ function addShake(amp: number): void {
 }
 function spawnFlyingBlade(willEmbed: boolean): void {
   const blade = makeBladeMesh(0, true);
+  blade.scale.x = (lastState?.blade?.halfWidth ?? BLADE_HALF) / BLADE_HALF;
   blade.position.copy(FRAMING.throwOrigin);
   fxGroup.add(blade);
   if (standbyBlade) standbyBlade.visible = false;
   standbyHiddenUntil = time + 0.35;
-  flyingBlades.push({ mesh: blade, t: 0, duration: reducedMotion ? 0.02 : 0.12, willEmbed, deflect: null });
+  flyingBlades.push({ mesh: blade, t: 0, duration: reducedMotion ? REDUCED_FLIGHT_SECONDS : NORMAL_FLIGHT_SECONDS, willEmbed, deflect: null });
+}
+
+function fractureWheel(angle: number): void {
+  if (!faceMaterial || !edgeMaterial) return;
+  const material = [faceMaterial, edgeMaterial];
+  const halves = ([-1, 1] as const).map((side) => {
+    const mesh = new Mesh(wheelHalfGeometry(FRAMING.wheelRadius, side, angle), material);
+    mesh.receiveShadow = mesh.castShadow = true;
+    brokenWheelGroup.add(mesh);
+    return { mesh, side };
+  });
+  // Hold the exact sim orientation at impact and use it for the two marked wood faces.
+  brokenWheelGroup.rotation.z = wheelGroup.rotation.z;
+  wheelGroup.visible = armorGroup.visible = false;
+  if (standbyBlade) standbyBlade.visible = false;
+  fracture = { age: 0, angle, halves };
+  for (let i = 0; i < 4; i++) {
+    particles?.burst(new Vector3(0, -1.13 + i * 0.66, 0.28),
+      { count: reducedMotion ? 7 : 16, color: theme.woodDark, speed: 2.35, life: 0.72, tag: "wood" });
+  }
+  addShake(0.042);
+}
+
+function updateFracture(dt: number): void {
+  if (!fracture) return;
+  fracture.age = Math.min(1, fracture.age + dt);
+  const age = fracture.age;
+  const open = reducedMotion ? 0.14 : 0.12 + 0.77 * (1 - Math.exp(-age * 6));
+  const drop = reducedMotion ? 0 : 1.38 * age * age;
+  const rot = brokenWheelGroup.rotation.z;
+  for (const { mesh, side } of fracture.halves) {
+    const x = side * open * Math.cos(fracture.angle) - drop * Math.sin(rot);
+    const y = side * open * Math.sin(fracture.angle) - drop * Math.cos(rot);
+    mesh.position.set(x, y, reducedMotion ? 0 : (side > 0 ? 0.16 : -0.08) * age);
+    mesh.rotation.z = reducedMotion ? 0 : side * age * -0.36;
+    mesh.rotation.y = reducedMotion ? 0 : side * age * 0.58;
+  }
 }
 
 /** Trigger VFX for logical events; tiered event hierarchy. */
@@ -842,13 +1016,25 @@ export function pushEvents(events: readonly RulesEvent[]): void {
       case "miss":
         spawnFlyingBlade(false);
         particles?.burst(contactPoint(), {
-          count: ev.blockedBy === "hit-marker" ? 30 : 22,
-          color: ev.blockedBy === "hit-marker" ? theme.marker : theme.accent,
+          count: ev.blockedBy === "hit-marker" || ev.blockedBy === "hit-armor" ? 30 : 22,
+          color: ev.blockedBy === "hit-marker" ? theme.marker :
+            ev.blockedBy === "hit-armor" ? "#90d7ff" : ev.blockedBy === "hit-spike" ? "#dce3e9" : theme.accent,
           speed: 2.2, life: 0.7, tag: "spark",
         });
         addShake(0.03);
         break;
+      case "fruit": {
+        const a = (ev.angle ?? 0) + wheelGroup.rotation.z + FRAMING.contactWorldAngle;
+        const p = new Vector3(Math.cos(a) * FRAMING.wheelRadius, 0.1 + Math.sin(a) * FRAMING.wheelRadius, 0.3);
+        particles?.burst(p, { count: 20, color: "#f5b647", speed: 1.7, life: 0.65, tag: "spark" });
+        particles?.burst(p, { count: 9, color: "#76a956", speed: 1.1, life: 0.65, tag: "wood" });
+        break;
+      }
+      case "split":
+        splitAt = { time: time + (reducedMotion ? REDUCED_FLIGHT_SECONDS : NORMAL_FLIGHT_SECONDS), angle: ev.angle ?? 0 };
+        break;
       case "win":
+        if (splitAt) break;
         // highest tier: dense celebratory burst + strong accent
         for (let i = 0; i < 5; i++) {
           const a = (i / 5) * TAU;
@@ -918,7 +1104,14 @@ export function update(dtRaw: number, state: ViewState, alpha: number): void {
   fitFraming();
 
   // rotation is a pure function of sim tick + interpolation alpha
-  wheelGroup.rotation.z = rotationAt(state.rotation, state.tick + alpha);
+  const tick = state.tick + alpha;
+  wheelGroup.rotation.z = rotationAt(state.rotation, tick);
+  for (const { plate, group } of armorViews) group.rotation.z = armorWorldAngle(state, plate, tick) + FRAMING.contactWorldAngle;
+  if (splitAt && time >= splitAt.time) {
+    fractureWheel(splitAt.angle);
+    splitAt = null;
+  }
+  updateFracture(dt);
 
   // ambient motion: embers drift and the accent light shimmers like a lamp flame
   if (embers && embers.visible && !reducedMotion) {
@@ -936,7 +1129,7 @@ export function update(dtRaw: number, state: ViewState, alpha: number): void {
     const flicker = reducedMotion ? 0 : 0.06 * Math.sin(time * 7.3) + 0.04 * Math.sin(time * 12.9 + 1.7);
     accentLight.intensity = 6 * (1 + flicker);
   }
-  if (standbyBlade && !standbyBlade.visible && time >= standbyHiddenUntil) standbyBlade.visible = true;
+  if (standbyBlade && !fracture && !standbyBlade.visible && time >= standbyHiddenUntil) standbyBlade.visible = true;
 
   // flying blades
   const target = contactPoint();

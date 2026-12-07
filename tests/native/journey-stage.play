@@ -26,6 +26,7 @@ key Space 2
 frames 614
 key Space 2
 until 200 Wheel Cleared!
+expect Wheel split!
 expect 1250
 expect New personal best for this stage!
 frames 5
@@ -42,3 +43,11 @@ frames 5
 save journey-after
 click 2
 until 60 First Throws 2
+click =Armory
+until 150 River Reed
+click =River Reed
+until 150 Equipped: River Reed
+save armory-reed
+click =Back
+until 150 First Throws 2
+expect River Reed

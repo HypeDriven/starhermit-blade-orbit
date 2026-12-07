@@ -72,7 +72,7 @@ function triangulate(pts: P[]): number[] {
  * s maps to world z through `sz` (−1: three's rotateX(−π/2), the arrows;
  * +1: rotateX(π/2), the slabs, which are symmetric).
  */
-export function extrude(outline: P[], depth: number, bevel: Bevel | null, sz = -1): BufferGeometry {
+export function extrude(outline: P[], depth: number, bevel: Bevel | null, sz = -1, splitMaterials = false): BufferGeometry {
   // The profile: rings of (outward offset, y) from the bottom cap to the top cap.
   const rings: { off: number; y: number; cap?: number }[] = [];
   if (bevel && bevel.segments > 0) {
@@ -106,6 +106,7 @@ export function extrude(outline: P[], depth: number, bevel: Bevel | null, sz = -
     tri(P3(top[a]!, yt), P3(top[b]!, yt), P3(top[c]!, yt), [0, 1, 0]);
     tri(P3(bottom[a]!, yb), P3(bottom[b]!, yb), P3(bottom[c]!, yb), [0, -1, 0]);
   }
+  const capCount = pos.length / 3;
   // Sides: a quad strip between each two rings, facing out of the edge.
   const ccw = area(outline) > 0 ? 1 : -1;
   const n = outline.length;
@@ -130,8 +131,53 @@ export function extrude(outline: P[], depth: number, bevel: Bevel | null, sz = -
   for (let i = 0, k = 0; i < arr.length; i += 3, k += 2) { uv[k] = arr[i]! + 0.5; uv[k + 1] = arr[i + 2]! + 0.5; }
   g.setAttribute("position", new BufferAttribute(arr, 3));
   g.setAttribute("uv", new BufferAttribute(uv, 2));
+  if (splitMaterials) {
+    g.addGroup(0, capCount, 0);
+    g.addGroup(capCount, arr.length / 3 - capCount, 1);
+  }
   g.computeVertexNormals();
   g.computeBoundingSphere();
+  return g;
+}
+
+/** A raised armor plate that covers exactly [−halfWidth, halfWidth]. */
+export function armorGeometry(inner: number, outer: number, halfWidth: number, geared: boolean): BufferGeometry {
+  const steps = Math.max(7, Math.ceil(halfWidth * 19));
+  const at = (i: number, r: number): P => {
+    const a = halfWidth * (2 * i / steps - 1);
+    return [Math.cos(a) * r, Math.sin(a) * r];
+  };
+  const outline: P[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const tooth = geared && i > 0 && i < steps && (i % 4 === 1 || i % 4 === 2);
+    outline.push(at(i, outer + (tooth ? 0.065 : 0)));
+  }
+  for (let i = steps; i >= 0; i--) outline.push(at(i, inner));
+  const g = extrude(outline, 0.105, null, 1);
+  g.rotateX(-Math.PI / 2);
+  return g;
+}
+
+/** A half of the disc, textured in the old wheel's original coordinates. */
+export function wheelHalfGeometry(radius: number, side: -1 | 1, crackRotation: number): BufferGeometry {
+  const seam: P[] = [[0, -1], [-0.075, -0.68], [0.066, -0.42], [-0.08, -0.14], [0.093, 0.12], [0.005, 0.36], [0.105, 0.67], [0, 1]];
+  const outline = side < 0 ? seam : seam.slice().reverse();
+  for (let i = 1; i < 24; i++) {
+    const a = -side * Math.PI / 2 + Math.PI * i / 24;
+    outline.push([Math.cos(a), Math.sin(a)]);
+  }
+  const sin = Math.sin(crackRotation), cos = Math.cos(crackRotation);
+  const points = outline.map(([x, y]): P => [(cos * x - sin * y) * radius, (sin * x + cos * y) * radius]);
+  const g = extrude(points, 0.18, null, 1, true);
+  g.rotateX(-Math.PI / 2);
+  const position = g.getAttribute("position")!.array as Float32Array;
+  const uv = g.getAttribute("uv")!.array as Float32Array;
+  // Artwork stays continuous across the seam. Only the newly exposed edge uses a solid wood material.
+  for (let i = 0, j = 0; i < position.length; i += 3, j += 2) {
+    uv[j] = position[i]! / (2 * radius) + 0.5;
+    uv[j + 1] = position[i + 1]! / (2 * radius) + 0.5;
+  }
+  g.getAttribute("uv")!.needsUpdate = true;
   return g;
 }
 

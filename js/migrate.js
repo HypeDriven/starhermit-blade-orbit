@@ -18,6 +18,7 @@
  */
 
 import { mergeCloudDocs } from './session.js';
+import { BLADES } from './content.js';
 
 const bool = (v) => typeof v === 'boolean';
 export const PALETTES = ['default', 'deuteranopia', 'protanopia', 'tritanopia', 'mono'];
@@ -30,9 +31,10 @@ const GAME_SETTINGS = {
   holdToAim: bool,
   timingAssist: bool,
   haptics: bool,
+  blade: (v) => BLADES.some((blade) => blade.id === v),
 };
 export const GAME_SETTING_KEYS = Object.keys(GAME_SETTINGS);
-export const DEFAULT_SETTINGS = { captions: true, palette: 'default', leftHanded: false, holdToAim: false, timingAssist: false, haptics: true };
+export const DEFAULT_SETTINGS = { captions: true, palette: 'default', leftHanded: false, holdToAim: false, timingAssist: false, haptics: true, blade: BLADES[0].id };
 /** Every key the browser build kept in the account's per-player settings. */
 export const BROWSER_SETTING_KEYS = ['music', 'effects', 'ambience', 'voice', 'quality', 'graphics', 'reducedMotion',
   'highContrast', 'palette', 'textScale', 'leftHanded', 'holdToAim', 'timingAssist', 'haptics', 'captions', 'camera', 'ui.language'];

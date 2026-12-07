@@ -22,8 +22,8 @@ import { frame, levelSettings, onFixedUpdate, onQuit, onRender, onStart, onSuspe
 import { onAction, onPointerButton, onTouch, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded } from "starhermit:platform";
-import { SIM_FPS } from "../js/rules.js";
-import { CHALLENGES, JOURNEY, TUTORIALS, dailyContent, practiceContent, themeById } from "../js/content.js";
+import { SIM_FPS, totalScore } from "../js/rules.js";
+import { BLADES, CHALLENGES, JOURNEY, SKILL_CONTRACTS, TUTORIALS, bladeById, bladeUnlocked, dailyContent, equipBlade, journeyContent, practiceContent, themeById, weeklyContent } from "../js/content.js";
 import { ACHIEVEMENTS, Session, evaluateAchievements, store } from "../js/session.js";
 import * as audio from "./audio.ts";
 import { t } from "./i18n.ts";
@@ -33,15 +33,24 @@ import * as render from "./render.ts";
 import { drawScreens, loadArt } from "./screens.ts";
 import { applyPalette, initStyles } from "./style.ts";
 
-export type Content = ReturnType<typeof dailyContent> & { steps?: string[]; tier?: number; mastery?: boolean; description?: string };
+export type Content = ReturnType<typeof dailyContent> & {
+  steps?: string[]; tier?: number; mastery?: boolean; description?: string;
+  split?: boolean; boss?: { id: string; name: string; reward: string };
+  fruits?: { deg: number; bonus?: number }[]; armor?: { deg: number; halfWidth: number; ratio?: number; phase?: number }[];
+  blade?: { id: string; halfWidth: number; precisionScale: number };
+  weekEndsAt?: number;
+  contract?: { perfect?: number; fruit?: number; fruitStreak?: number; flawless?: boolean; maxThrows?: number };
+};
 export type Report = ReturnType<Session["report"]>;
+export type OrbitState = Session["state"] & { fruitHits?: number; perfectHits?: number; fruitStreak?: number };
 export type Progression = ReturnType<typeof store.getProgression>;
-export type ScreenName = "title" | "modes" | "journey" | "setup" | "results" | "pause" | "help" | "settings" | "leaderboard";
+export type ScreenName = "title" | "modes" | "journey" | "setup" | "armory" | "results" | "pause" | "help" | "settings" | "leaderboard";
 export type Phase = "boot" | "title" | "countdown" | "active" | "paused" | "resolving" | "results";
 export interface ModeCard { id: string; name: string; description: string; meta: string; done?: boolean }
 export interface ResultsView {
   report: Report; content: Content; achievements: string[]; isBest: boolean; nextStage: Content | null;
   best: { total: number } | null; lb: { pending?: boolean; posted?: boolean; rank?: number | null } | null;
+  reward: string | null;
 }
 
 const RESOLVE_LOCK_STEPS = Math.round(0.14 * SIM_FPS); // shortest non-interruptible resolution window
@@ -58,9 +67,11 @@ export const app = {
   screenBeforeOverlay: "title" as ScreenName | null,
   overlayPaused: false,
   pausedFrom: "active" as Phase,
-  modeList: "menus" as "menus" | "practice" | "challenge" | "tutorial",
+  modeList: "menus" as "menus" | "practice" | "challenge" | "tutorial" | "contracts",
+  armoryBack: "title" as "title" | "setup" | "results",
   pending: null as { content: Content; ranked: boolean } | null,
   daily: dailyContent(new Date()) as Content,
+  weekly: weeklyContent(new Date()) as Content,
   results: null as ResultsView | null,
   lbView: null as { entries: platform.BoardRow[] | null; note: string } | null,
   /** The countdown's numeral, or null. */
@@ -70,6 +81,7 @@ export const app = {
   caption: null as { text: string; until: number } | null,
   confirmReset: false,
   signedOut: false,
+  toastBottom: 4,
 };
 export let session: Session | null = null;
 export let progression: Progression = store.getProgression();
@@ -81,6 +93,7 @@ const CHALLENGE_KEYS: Record<string, string> = { "Flawless Edge": "ch-perfect", 
 /** Display name of a stage in the current language (content keeps its English name as data). */
 export function contentName(c: Content | null | undefined): string {
   if (!c) return "";
+  if (c.boss) return t(`boss.${c.boss.id}`, null, c.boss.name);
   if (c.kind === "journey" && c.tier) {
     const n = Number(String(c.id).replace(/^journey-/, ""));
     const i = Number.isFinite(n) ? ((n - 1) % 8) + 1 : "";
@@ -88,6 +101,11 @@ export function contentName(c: Content | null | undefined): string {
   }
   if (c.kind === "tutorial") return t(`tut.${c.id}`, null, c.name);
   if (c.kind === "daily") return t("daily.name", { date: String(c.id).replace(/^daily-/, "") });
+  if (c.kind === "weekly") return t(c.contract?.fruitStreak ? "weekly.fruit" : "weekly.flawless", null, c.name);
+  if (c.kind === "skill") {
+    const skill = SKILL_CONTRACTS.find((entry) => entry.build().id === c.id);
+    if (skill) return t(`skill.${skill.id}`, null, skill.name);
+  }
   if (c.kind === "practice") {
     const m = /^Practice — (\w+)/.exec(c.name || "");
     if (m) return t("prac.name", { d: t(`diff.${m[1]!.toLowerCase()}`) });
@@ -105,10 +123,42 @@ export function describeMechanics(c: Content): string {
   const parts: string[] = [];
   if ((c.preplaced || []).some((p) => p.type === "blade")) parts.push(t("mech.blades"));
   if ((c.preplaced || []).some((p) => p.type === "marker")) parts.push(t("mech.sigils"));
+  if ((c.preplaced || []).some((p) => p.type === "spike")) parts.push(t("orbit.spikes", null, "iron spikes"));
+  if (c.fruits?.length) parts.push(t("orbit.fruit", null, "rim fruit"));
+  if (c.armor?.length) parts.push(t("orbit.armor", null, "rotating armor"));
   if (c.rotation.oscAmp) parts.push(t("mech.osc"));
   if (c.rotation.triAmp) parts.push(t("mech.pulse"));
   if (c.timeLimitTicks) parts.push(t("mech.time", { n: Math.round(c.timeLimitTicks / SIM_FPS) }));
-  return parts.length ? t("mech.watch", { list: parts.join("; ") }) : t("mech.clean");
+  return parts.length ? t("mech.watch", { list: parts.join(" · ") }) : t("mech.clean");
+}
+export function contractText(c: Content): string {
+  const contract = c.contract;
+  if (!contract) return "";
+  const parts: string[] = [];
+  if (contract.flawless) parts.push(t("orbit.flawlessTarget", null, "Clear without misses"));
+  if (contract.perfect) parts.push(t("orbit.perfectTarget", { n: contract.perfect }, `Land ${contract.perfect} perfect throws`));
+  if (contract.fruitStreak) parts.push(t("orbit.streakTarget", { n: contract.fruitStreak }, `Cut fruit on ${contract.fruitStreak} throws in a row`));
+  else if (contract.fruit) parts.push(t("orbit.fruitTarget", { n: contract.fruit }, `Cut ${contract.fruit} rim fruit`));
+  if (contract.maxThrows) parts.push(t("orbit.throwBudget", { n: contract.maxThrows }, `${contract.maxThrows} throws maximum`));
+  return parts.join(" · ");
+}
+
+export function bladeName(id: string): string {
+  const blade = bladeById(id);
+  return t(`blade.${blade.id}`, null, blade.name);
+}
+export function selectedBlade(): string {
+  const selected = String(settings.blade ?? "");
+  return bladeUnlocked(selected, progression) ? selected : BLADES[0]!.id;
+}
+export function canEquip(c: Content): boolean { return c.kind === "practice" || c.kind === "journey"; }
+export function openArmory(from: "title" | "setup" | "results" = "title"): void {
+  app.armoryBack = from;
+  showScreen("armory");
+}
+export function closeArmory(): void { showScreen(app.armoryBack); }
+export function chooseBlade(id: string): void {
+  if (bladeUnlocked(id, progression)) platform.setSetting("blade", id);
 }
 export function setupDuration(c: Content): string {
   const secs = Math.round(c.par.ticks / SIM_FPS);
@@ -120,6 +170,7 @@ export function headlineForReason(reason: string | null): string {
     case "marker-struck": return t("r.marker");
     case "too-many-misses": return t("r.misses");
     case "time-expired": return t("r.time");
+    case "contract-exhausted": return t("orbit.contractExhausted", null, "Contract out of throws");
     default: return t("r.over");
   }
 }
@@ -137,17 +188,15 @@ export function canAssist(): boolean {
   return kind === "practice" || kind === "tutorial";
 }
 export function totalOf(state: Session["state"]): number {
-  const s = state.score;
-  return s.hits + s.precision + s.combo + s.timeBonus + s.missPenalty;
+  return totalScore(state);
 }
 export function announce(msg: string, assertive = false): void {
   if (msg) ui.announce(msg, { politeness: assertive ? "assertive" : "polite" });
 }
 let shownToast: ui.Toast | null = null;
-/** One toast at a time, at the window's bottom (20 px up; the stack's margin is 16). */
 export function toast(text: string): void {
   shownToast?.dismiss();
-  shownToast = ui.toast!(text, { duration: 2.6, style: "toast", dismissible: false, announce: false, position: "bottom", offset: 4 });
+  shownToast = ui.toast!(text, { duration: 2.6, style: "toast", dismissible: false, announce: false, position: "bottom", offset: app.screen ? 4 : app.toastBottom });
 }
 function haptic(ms: number): void { if (settings.haptics) vibrate(ms); }
 /** The concise board model the browser build's screen-reader mirror held. */
@@ -189,20 +238,32 @@ export function closeOverlay(): void {
   showScreen(app.screenBeforeOverlay);
   if (app.overlayPaused) { app.overlayPaused = false; resume(); }
 }
+let resumeAvailable = false;
 function refreshTitle(): void {
   app.daily = dailyContent(new Date());
+  app.weekly = weeklyContent(new Date()) as Content;
+  const snap = store.loadSnapshot();
+  resumeAvailable = !!(snap && snapshotContent(snap));
   if (!session) render.loadContent(app.daily, { swoop: false });
 }
 /** A snapshot is only offered when its stage can still be reconstructed. */
 export function hasResumableSnapshot(): boolean {
-  const snap = store.loadSnapshot();
-  return !!(snap && findContentById(snap.contentId));
+  return resumeAvailable;
 }
-function findContentById(id: string): Content | null {
-  return (JOURNEY.find((s) => s.id === id)
+function findContentById(id: string, version?: number): Content | null {
+  return (journeyContent(id, version)
     || TUTORIALS.find((s) => s.id === id)
     || CHALLENGES.map((c) => c.build()).find((s) => s.id === id)
+    || SKILL_CONTRACTS.map((c) => c.build()).find((s) => s.id === id)
+    || (app.weekly.id === id ? app.weekly : null)
     || (app.daily && app.daily.id === id ? app.daily : null)) as Content | null;
+}
+function snapshotContent(snap: { contentId: string; json: string; content?: Content }): Content | null {
+  if (snap.content?.id === snap.contentId) return snap.content;
+  try {
+    const checkpoint = JSON.parse(snap.json);
+    return findContentById(snap.contentId, (checkpoint?.checkpoint === 2 ? checkpoint.state : checkpoint)?.contentVersion);
+  } catch { return null; }
 }
 
 /** The mode list on the modes screen (main menu, practice difficulties, challenges, lessons). */
@@ -219,6 +280,17 @@ export function modeCards(): ModeCard[] {
         id: `tutorial:${c.id}`, name: contentName(c as Content), description: tutorialStepText(c as Content, 0),
         meta: progression.tutorialsDone[c.id] ? t("tut.done") : t("tut.lesson", { n: i + 1 }), done: !!progression.tutorialsDone[c.id],
       }));
+    case "contracts":
+      return [
+        { id: "weekly", name: contentName(app.weekly), description: contractText(app.weekly),
+          meta: app.weekly.weekEndsAt ? weeklyDeadline(app.weekly.weekEndsAt) : t("orbit.weekly", null, "Weekly contract"),
+          done: !!progression.contractsDone[app.weekly.id] },
+        ...SKILL_CONTRACTS.map((skill) => {
+          const content = skill.build() as Content;
+          return { id: `skill:${skill.id}`, name: contentName(content), description: contractText(content),
+            meta: t("orbit.fixedSpeed", null, "Fixed speed"), done: !!progression.contractsDone[content.id] };
+        }),
+      ];
     default: {
       const daily = app.daily;
       return [
@@ -226,14 +298,20 @@ export function modeCards(): ModeCard[] {
         { id: "daily", name: t("mode.daily"), description: t("mode.daily.d", { id: daily.id }), meta: t("mode.ranked") },
         { id: "practice", name: t("mode.practice"), description: t("mode.practice.d"), meta: t("mode.casual") },
         { id: "challenge", name: t("mode.challenge"), description: t("mode.challenge.d"), meta: t("mode.casual") },
+        { id: "contracts", name: t("orbit.contracts", null, "Contracts"), description: t("orbit.contractsDescription", null, "A weekly wheel and short timing trials"), meta: "" },
         { id: "tutorial", name: t("mode.tutorial"), description: t("mode.tutorial.d"), meta: t("mode.tutorial.m") },
       ];
     }
   }
 }
+function weeklyDeadline(at: number): string {
+  const date = new Date(at).toISOString().slice(0, 10);
+  return t("orbit.weekEnds", { date }, `Ends ${date} UTC`);
+}
 export function openModes(list: typeof app.modeList = "menus"): void {
   app.modeList = list;
   app.daily = dailyContent(new Date());
+  app.weekly = weeklyContent(new Date()) as Content;
   showScreen("modes");
 }
 export function pickMode(id: string): void {
@@ -244,6 +322,8 @@ export function pickMode(id: string): void {
       case "daily": prepareContent(app.daily, true); break;
       case "practice": openModes("practice"); break;
       case "challenge": openModes("challenge"); break;
+      case "contracts": openModes("contracts"); break;
+      case "weekly": prepareContent(app.weekly); break;
       case "tutorial": openModes("tutorial"); break;
     }
     return;
@@ -252,6 +332,9 @@ export function pickMode(id: string): void {
   else if (kind === "challenge") {
     const ch = CHALLENGES.find((c) => c.id === arg);
     if (ch) prepareContent(ch.build() as Content);
+  } else if (kind === "skill") {
+    const skill = SKILL_CONTRACTS.find((entry) => entry.id === arg);
+    if (skill) prepareContent(skill.build() as Content);
   } else if (kind === "tutorial") {
     const tut = TUTORIALS.find((x) => x.id === arg);
     if (tut) prepareContent(tut as Content);
@@ -283,6 +366,7 @@ let lockLeft = 0;
 let idleTick = 0;
 
 export function startSession(content: Content): void {
+  if (!content.blade && canEquip(content)) content = equipBlade(content, selectedBlade()) as Content;
   const allowUndo = content.kind === "practice" || content.kind === "tutorial";
   session = new Session(content, { allowUndo });
   progression.sessionsPlayed += 1;
@@ -344,10 +428,19 @@ export function doThrow(): void {
       audio.event("embed", { combo: ev.combo });
       if (ev.combo >= 3) audio.event("combo", { combo: ev.combo });
       polite = (ev.combo ?? 1) > 1 ? t("an.embeddedCombo", { p: ev.precision ?? 0, c: ev.combo ?? 1 }) : t("an.embedded", { p: ev.precision ?? 0 });
+    } else if (ev.type === "fruit") {
+      audio.event("fruit");
+      const points = "bonus" in ev && typeof ev.bonus === "number" ? ev.bonus : 0;
+      polite += " " + t("orbit.fruitCut", { n: points }, `Fruit cut for ${points} points`);
+    } else if (ev.type === "split") {
+      audio.event("split");
+      polite += " " + t("orbit.split", null, "Wheel split!");
     } else if (ev.type === "miss") {
-      audio.event(ev.blockedBy === "hit-marker" ? "miss-marker" : "miss-blade");
+      const variant = ev.blockedBy;
+      audio.event(variant === "hit-marker" ? "miss-marker" : variant === "hit-spike" ? "miss-spike" : variant === "hit-armor" ? "miss-armor" : "miss-blade");
       haptic(60);
-      announce(ev.blockedBy === "hit-marker" ? t("an.missMarker") : t("an.missBlade"), true);
+      announce(variant === "hit-marker" ? t("an.missMarker") : variant === "hit-spike" ? t("orbit.hitSpike", null, "Iron spike struck")
+        : variant === "hit-armor" ? t("orbit.hitArmor", null, "Armor struck") : t("an.missBlade"), true);
       app.hintTicks = null;
     }
   }
@@ -373,6 +466,7 @@ function showResults(): void {
   progression.totalThrows += report.embedded + report.misses;
   progression.totalEmbeds += report.embedded;
   let nextStage: Content | null = null;
+  let reward: string | null = null;
   if (report.won) {
     if (content.kind === "tutorial") progression.tutorialsDone[content.id] = true;
     if (content.kind === "journey") {
@@ -381,9 +475,14 @@ function showResults(): void {
       progression.journeyStars[content.id] = Math.max(progression.journeyStars[content.id] || 0, stars);
       progression.journeyUnlocked = Math.max(progression.journeyUnlocked, Math.min(41, n + 1));
       progression.masteryXp += 10 * (content.tier || 1) + stars * 5;
+      if (content.boss && !progression.bossClears[content.boss.id]) {
+        progression.bossClears[content.boss.id] = true;
+        reward = content.boss.reward;
+      }
       nextStage = n < 40 ? (JOURNEY[n] as Content) : null;
     }
     if (content.kind === "daily") progression.dailyDone[content.id] = report.total;
+    if (content.kind === "weekly" || content.kind === "skill") progression.contractsDone[content.id] = Math.max(1, report.total, progression.contractsDone[content.id] ?? 0);
   }
   store.saveProgression(progression);
   const isBest = store.recordScore(content.id, report);
@@ -393,7 +492,7 @@ function showResults(): void {
   store.clearSnapshot();
   audio.stopMusic();
   if (achievements.length) audio.event("achievement");
-  app.results = { report, content, achievements, isBest, nextStage, best, lb: null };
+  app.results = { report, content, achievements, isBest, nextStage, best, lb: null, reward };
   postToLeaderboard(content.kind, report.total);
   showScreen("results");
   announce(t("r.announce", { h: report.won ? t("r.won") : headlineForReason(report.reason), n: report.total }), true);
@@ -402,7 +501,7 @@ function showResults(): void {
 /** Signed in only: post a ranked run (not practice or lessons) and show the board rank. */
 function postToLeaderboard(kind: string, total: number): void {
   const res = app.results!;
-  if (!platform.signedIn() || kind === "practice" || kind === "tutorial") return;
+  if (!platform.signedIn() || kind === "practice" || kind === "tutorial" || kind === "weekly" || kind === "skill") return;
   res.lb = { pending: true };
   void platform.postLeaderboard(total).then((r) => { res.lb = r; });
 }
@@ -411,7 +510,7 @@ export function pause(reason: "user" | "overlay" | "hidden" = "user"): void {
   if (app.phase !== "active" && app.phase !== "countdown") return;
   app.pausedFrom = app.phase;
   app.phase = "paused";
-  if (session) store.saveSnapshot(session.content.id, session.snapshotJson());
+  if (session) store.saveSnapshot(session.content.id, session.snapshotJson(), session.content);
   audio.event("pause");
   audio.setPaused(true);
   // 'overlay' keeps Help/Settings on screen; every other reason (including a
@@ -446,7 +545,7 @@ export function nextStage(): void {
 }
 export function resumeSnapshot(): void {
   const snap = store.loadSnapshot();
-  const content = snap ? findContentById(snap.contentId) : null;
+  const content = snap ? snapshotContent(snap) : null;
   const restored = content ? Session.restore(content, snap.json) : null;
   if (!restored || !content) {
     // Never leave the player pressing a button that silently does nothing.
@@ -519,6 +618,7 @@ onAction((e) => {
       else if (app.phase === "active" || app.phase === "countdown") pause();
       else if (app.screen === "help" || app.screen === "settings") closeOverlay();
       else if (app.screen === "results") leaveToTitle();
+      else if (app.screen === "armory") closeArmory();
       else if (app.screen && app.screen !== "title") showScreen("title");
       break;
     case "undo":
@@ -585,7 +685,7 @@ onSuspend(() => {
   pause("hidden");
   platform.flush();
 });
-onQuit(() => { if (session && (app.phase === "active" || app.phase === "countdown" || app.phase === "paused")) store.saveSnapshot(session.content.id, session.snapshotJson()); });
+onQuit(() => { if (session && (app.phase === "active" || app.phase === "countdown" || app.phase === "paused")) store.saveSnapshot(session.content.id, session.snapshotJson(), session.content); });
 
 onFixedUpdate(() => {
   if (lockLeft > 0) lockLeft--;

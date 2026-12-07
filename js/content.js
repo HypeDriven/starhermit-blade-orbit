@@ -7,7 +7,8 @@
 
 import { makeRng, angleDelta, SLOT_HALF, TAU, SIM_FPS } from './rules.js';
 
-export const CONTENT_VERSION = 1;
+export const CONTENT_VERSION = 2;
+const CLASSIC_VERSION = 1;
 
 // ---------------------------------------------------------------------------
 // Themes (5 visual themes — cosmetic only, never affect rules)
@@ -100,7 +101,7 @@ export function generateStage(seedText, tier, indexInTier) {
   const estTicks = Math.round((goal * 95 * (1 + t * 0.15)) / Math.abs(baseSpeed) ** 0.25 / 6);
   return {
     id: `gen-${seedText}`,
-    version: CONTENT_VERSION,
+    version: CLASSIC_VERSION,
     kind: 'journey',
     seed: seedText,
     name: `Trial of ${seedText}`,
@@ -154,7 +155,54 @@ function mechanicsForTier(t) {
 
 const TIER_NAMES = ['First Throws', 'Crowded Rings', 'Sigil Wards', 'Pulse Timber', 'Grand Mastery'];
 
-export const JOURNEY = [];
+// Each boss has a readable silhouette and a slower live opening than the
+// adjacent stages. The armor moves independently where its ratio differs.
+export const BOSSES = [
+  { id: 'cinder-guard', name: 'Cinder Guard', reward: 'cinder', armor: [{ deg: 35, halfWidth: 0.28, ratio: 1 }] },
+  { id: 'brass-keeper', name: 'Brass Keeper', reward: 'brass', armor: [{ deg: 80, halfWidth: 0.29, ratio: 0.72 }] },
+  { id: 'echo-wheel', name: 'Echo Wheel', reward: 'echo', armor: [{ deg: 70, halfWidth: 0.26, ratio: -0.67 }] },
+  { id: 'lantern-sentinel', name: 'Lantern Sentinel', reward: 'lantern', armor: [{ deg: 42, halfWidth: 0.31, ratio: 1 }, { deg: 138, halfWidth: 0.20, ratio: 1 }] },
+  { id: 'tide-clock', name: 'Tide Clock', reward: 'tide', armor: [{ deg: 46, halfWidth: 0.29, ratio: 1.25 }, { deg: 207, halfWidth: 0.22, ratio: 1.25 }] },
+  { id: 'mirror-engine', name: 'Mirror Engine', reward: 'mirror', armor: [{ deg: 24, halfWidth: 0.29, ratio: -0.82 }, { deg: 187, halfWidth: 0.22, ratio: -0.82 }] },
+  { id: 'solstice-wheel', name: 'Solstice Wheel', reward: 'solstice', armor: [{ deg: 53, halfWidth: 0.30, ratio: 1 }, { deg: 165, halfWidth: 0.23, ratio: 1.30 }] },
+  { id: 'last-orbit', name: 'Last Orbit', reward: 'zenith', armor: [{ deg: 32, halfWidth: 0.29, ratio: -1 }, { deg: 160, halfWidth: 0.27, ratio: -1 }, { deg: 264, halfWidth: 0.19, ratio: -1 }] },
+];
+
+export const BLADES = [
+  { id: 'iron', name: 'Iron Edge', halfWidth: 0.075, precisionScale: 1, unlock: null },
+  { id: 'reed', name: 'River Reed', halfWidth: 0.053, precisionScale: 1.16, unlock: { stage: 1 } },
+  { id: 'maul', name: 'Oak Maul', halfWidth: 0.108, precisionScale: 0.82, unlock: { xp: 120 } },
+  { id: 'cinder', name: 'Cinder Fang', halfWidth: 0.063, precisionScale: 1.06, unlock: { boss: 'cinder-guard' } },
+  { id: 'brass', name: 'Brass Tooth', halfWidth: 0.088, precisionScale: 0.92, unlock: { boss: 'brass-keeper' } },
+  { id: 'echo', name: 'Echo Quill', halfWidth: 0.057, precisionScale: 1.11, unlock: { boss: 'echo-wheel' } },
+  { id: 'lantern', name: 'Lantern Edge', halfWidth: 0.080, precisionScale: 0.94, unlock: { boss: 'lantern-sentinel' } },
+  { id: 'tide', name: 'Tideglass', halfWidth: 0.068, precisionScale: 0.97, unlock: { boss: 'tide-clock' } },
+  { id: 'mirror', name: 'Silver Reflection', halfWidth: 0.061, precisionScale: 1.08, unlock: { boss: 'mirror-engine' } },
+  { id: 'solstice', name: 'Solstice Cleaver', halfWidth: 0.099, precisionScale: 0.85, unlock: { boss: 'solstice-wheel' } },
+  { id: 'zenith', name: 'Zenith Needle', halfWidth: 0.055, precisionScale: 1.04, unlock: { boss: 'last-orbit' } },
+];
+
+export function bladeById(id) {
+  return BLADES.find((blade) => blade.id === id) || BLADES[0];
+}
+
+export function bladeUnlocked(id, progress) {
+  const blade = BLADES.find((entry) => entry.id === id);
+  if (!blade) return false;
+  const lock = blade.unlock;
+  if (!lock) return true;
+  if (lock.boss) return progress?.bossClears?.[lock.boss] === true;
+  if (lock.stage) return (progress?.journeyStars?.[`journey-${lock.stage}`] || 0) > 0;
+  return (progress?.masteryXp || 0) >= lock.xp;
+}
+
+export function equipBlade(content, id) {
+  if (content.kind !== 'journey' && content.kind !== 'practice') return content;
+  const { id: bladeId, halfWidth, precisionScale } = bladeById(id);
+  return { ...content, version: CONTENT_VERSION, split: true, blade: { id: bladeId, halfWidth, precisionScale } };
+}
+
+const CLASSIC_JOURNEY = [];
 for (let tier = 1; tier <= 5; tier++) {
   for (let i = 0; i < 8; i++) {
     const stage = generateStage(`journey-t${tier}-s${i}`, tier, i);
@@ -168,8 +216,45 @@ for (let tier = 1; tier <= 5; tier++) {
       stage.missesAllowed = Math.max(0, stage.missesAllowed - 1);
       stage.goal += 1;
     }
-    JOURNEY.push(stage);
+    CLASSIC_JOURNEY.push(stage);
   }
+}
+
+export const JOURNEY = CLASSIC_JOURNEY.map((classic, index) => {
+  const number = index + 1;
+  const rng = makeRng(`features:${classic.seed}`);
+  const stage = { ...classic, version: CONTENT_VERSION, split: true,
+    preplaced: classic.preplaced.map((slot) => ({ ...slot })), mechanics: [...classic.mechanics] };
+  if (number >= 3) {
+    // Swap some preplaced steel rather than burden every later wheel with
+    // additional obstacles. The opening spike is easy to see and avoid.
+    const blades = stage.preplaced.filter((slot) => slot.type === 'blade');
+    const count = number >= 21 ? 2 : 1;
+    for (const slot of blades.slice(0, count)) slot.type = 'spike';
+    if (!blades.length) stage.preplaced.push({ deg: 145, type: 'spike' });
+    stage.mechanics.push('spikes');
+  }
+  if (number >= 2) {
+    const fruit = [...stage.preplaced];
+    placeSlots(rng, fruit, number >= 17 ? 3 : number >= 6 ? 2 : 1, 'marker');
+    stage.fruits = fruit.slice(stage.preplaced.length).map(({ deg }) => ({ deg, bonus: 75 }));
+    stage.mechanics.push('fruit');
+  }
+  if (number % 5 === 0) {
+    const { id, name, reward, armor } = BOSSES[number / 5 - 1];
+    stage.boss = { id, name, reward };
+    stage.armor = armor.map((shield) => ({ ...shield }));
+    const armorMechanic = armor.some((shield) => shield.ratio < 0) ? 'twin-ring'
+      : armor.some((shield) => shield.ratio !== 1) ? 'gear-ring' : 'shield';
+    stage.mechanics.push(armorMechanic);
+    stage.rotation = { ...classic.rotation, baseSpeed: classic.rotation.baseSpeed * 0.9 };
+  }
+  return stage;
+});
+
+export function journeyContent(id, version = CONTENT_VERSION) {
+  const book = version === CLASSIC_VERSION ? CLASSIC_JOURNEY : JOURNEY;
+  return book.find((stage) => stage.id === id) || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,7 +263,7 @@ for (let tier = 1; tier <= 5; tier++) {
 
 export const TUTORIALS = [
   {
-    id: 'tut-throw', kind: 'tutorial', version: CONTENT_VERSION, seed: 'tut-throw',
+    id: 'tut-throw', kind: 'tutorial', version: CLASSIC_VERSION, seed: 'tut-throw',
     name: 'Lesson 1 — The Throw',
     goal: 2, missesAllowed: 5,
     rotation: { startAngle: 0, baseSpeed: 0.006, oscAmp: 0, oscPeriod: 0, triAmp: 0, triPeriod: 0 },
@@ -191,7 +276,7 @@ export const TUTORIALS = [
     ],
   },
   {
-    id: 'tut-spacing', kind: 'tutorial', version: CONTENT_VERSION, seed: 'tut-spacing',
+    id: 'tut-spacing', kind: 'tutorial', version: CLASSIC_VERSION, seed: 'tut-spacing',
     name: 'Lesson 2 — Mind the Steel',
     goal: 3, missesAllowed: 3,
     rotation: { startAngle: 0, baseSpeed: 0.007, oscAmp: 0, oscPeriod: 0, triAmp: 0, triPeriod: 0 },
@@ -205,7 +290,7 @@ export const TUTORIALS = [
     ],
   },
   {
-    id: 'tut-markers', kind: 'tutorial', version: CONTENT_VERSION, seed: 'tut-markers',
+    id: 'tut-markers', kind: 'tutorial', version: CLASSIC_VERSION, seed: 'tut-markers',
     name: 'Lesson 3 — Warded Sigils',
     goal: 3, missesAllowed: 2,
     rotation: { startAngle: 0, baseSpeed: 0.0065, oscAmp: 0.005, oscPeriod: 480, triAmp: 0, triPeriod: 0 },
@@ -219,7 +304,7 @@ export const TUTORIALS = [
     ],
   },
   {
-    id: 'tut-mastery', kind: 'tutorial', version: CONTENT_VERSION, seed: 'tut-mastery',
+    id: 'tut-mastery', kind: 'tutorial', version: CLASSIC_VERSION, seed: 'tut-mastery',
     name: 'Lesson 4 — Combos & Precision',
     goal: 4, missesAllowed: 2,
     rotation: { startAngle: 0, baseSpeed: 0.007, oscAmp: 0.004, oscPeriod: 400, triAmp: 0, triPeriod: 0 },
@@ -249,6 +334,59 @@ export function dailyContent(date = new Date()) {
   stage.theme = THEMES[hashIndex(iso) % THEMES.length].id;
   return stage;
 }
+
+const DAY_MS = 86400000;
+const FIRST_MONDAY = Date.UTC(1970, 0, 5);
+
+/** Weekly contracts turn over at midnight UTC each Monday. */
+export function weeklyContent(date = new Date()) {
+  const instant = typeof date === 'string' ? new Date(date) : date;
+  const midnight = Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate());
+  const start = midnight - ((instant.getUTCDay() + 6) % 7) * DAY_MS;
+  const monday = new Date(start).toISOString().slice(0, 10);
+  const weekIndex = Math.floor((start - FIRST_MONDAY) / (7 * DAY_MS));
+  const isHarvest = weekIndex % 2 === 0;
+  const stage = generateStage('weekly-' + monday, 2, 1);
+  const base = {
+    ...stage, id: 'weekly-' + monday, kind: 'weekly', version: CONTENT_VERSION,
+    weekEndsAt: start + 7 * DAY_MS,
+    name: isHarvest ? 'Orchard Streak' : 'Clean Circuit', split: true,
+    goal: isHarvest ? 3 : 5, missesAllowed: 0, timeLimitTicks: SIM_FPS * 45,
+    par: { score: isHarvest ? 750 : 900, ticks: 1500 }, theme: isHarvest ? 'jade-shrine' : 'midnight-forge',
+    preplaced: isHarvest ? [] : [{ deg: 80, type: 'spike' }, { deg: 258, type: 'spike' }],
+  };
+  if (!isHarvest) return { ...base, mechanics: ['spikes'], contract: { flawless: true, maxThrows: 5 } };
+  const phase = Math.round(makeRng(stage.seed + ':harvest').range(0, 119));
+  return {
+    ...base, mechanics: ['fruit'], contract: { fruitStreak: 3, maxThrows: 3 },
+    fruits: [0, 120, 240].map((deg) => ({ deg: deg + phase, bonus: 90 })),
+  };
+}
+
+function skillBoard({ id, name, description, perfect, throws, speed, theme }) {
+  return {
+    id, name, description,
+    build() {
+      return {
+        id, name, description, kind: 'skill', seed: id, version: CONTENT_VERSION,
+        goal: perfect, missesAllowed: throws - perfect, split: true,
+        rotation: { startAngle: 0, baseSpeed: speed, oscAmp: 0, oscPeriod: 0, triAmp: 0, triPeriod: 0 },
+        preplaced: [{ deg: 90, type: 'blade' }, { deg: 270, type: 'blade' }],
+        contract: { perfect, maxThrows: throws }, par: { score: perfect * 160, ticks: SIM_FPS * 18 },
+        mechanics: ['precision'], timeLimitTicks: SIM_FPS * 30, theme, tutorialFlags: [],
+      };
+    },
+  };
+}
+
+export const SKILL_CONTRACTS = [
+  skillBoard({ id: 'skill-steady', name: 'Steady Hand', description: 'Land three perfect throws in five attempts at a steady speed.',
+    perfect: 3, throws: 5, speed: 0.010, theme: 'ember-oak' }),
+  skillBoard({ id: 'skill-quick', name: 'Quick Measure', description: 'Land four perfect throws in six attempts on a faster wheel.',
+    perfect: 4, throws: 6, speed: 0.016, theme: 'rose-quarry' }),
+  skillBoard({ id: 'skill-reverse', name: 'Reverse Rhythm', description: 'Land four perfect throws in five attempts on a wheel that turns the other way.',
+    perfect: 4, throws: 5, speed: -0.013, theme: 'midnight-forge' }),
+];
 
 // ---------------------------------------------------------------------------
 // Practice — selectable difficulty, unrated
@@ -350,10 +488,12 @@ export function validateContent(c) {
   if (Math.abs(r.baseSpeed || 0) > 0.05) errors.push('speed-unbounded');
 
   // Preplaced legality: in range, no overlapping slots.
+  const validDegrees = (deg) => Number.isFinite(deg) && deg >= 0 && deg < 360;
   const occ = [];
-  for (const p of c.preplaced || []) {
-    if (typeof p.deg !== 'number' || p.deg < 0 || p.deg >= 360) errors.push('preplaced-out-of-range');
-    if (p.type !== 'blade' && p.type !== 'marker') errors.push('preplaced-bad-type');
+  if (c.preplaced != null && !Array.isArray(c.preplaced)) errors.push('bad-preplaced');
+  for (const p of Array.isArray(c.preplaced) ? c.preplaced : []) {
+    if (!validDegrees(p?.deg)) { errors.push('preplaced-out-of-range'); continue; }
+    if (!['blade', 'marker', 'spike'].includes(p.type)) { errors.push('preplaced-bad-type'); continue; }
     const rad = (p.deg * Math.PI) / 180;
     for (const q of occ) {
       const need = SLOT_HALF[p.type] + SLOT_HALF[q.type];
@@ -366,6 +506,37 @@ export function validateContent(c) {
   const occupiedArc = occ.reduce((sum, s) => sum + 2 * SLOT_HALF[s.type], 0);
   const neededArc = c.goal * 2 * (SLOT_HALF.blade + 0.01);
   if (occupiedArc + neededArc > TAU * 0.92) errors.push('goal-unreachable');
+
+  if (c.fruits !== undefined && (!Array.isArray(c.fruits) || c.fruits.some((fruit) => !validDegrees(fruit?.deg)
+      || (fruit.bonus !== undefined && (!Number.isSafeInteger(fruit.bonus) || fruit.bonus < 1))))) {
+    errors.push('bad-fruit');
+  }
+  if (c.armor !== undefined && (!Array.isArray(c.armor) || c.armor.some((shield) => !validDegrees(shield?.deg)
+      || !Number.isFinite(shield.halfWidth) || shield.halfWidth <= 0 || shield.halfWidth > Math.PI
+      || (shield.ratio !== undefined && (!Number.isFinite(shield.ratio) || Math.abs(shield.ratio) > 3))
+      || (shield.phase !== undefined && !validDegrees(shield.phase))))) {
+    errors.push('bad-armor');
+  }
+  if (c.blade !== undefined && (!c.blade || typeof c.blade.id !== 'string' || !Number.isFinite(c.blade.halfWidth)
+      || c.blade.halfWidth <= 0 || c.blade.halfWidth > 0.18 || !Number.isFinite(c.blade.precisionScale)
+      || c.blade.precisionScale <= 0 || c.blade.precisionScale > 2)) {
+    errors.push('bad-blade');
+  }
+  if (c.contract !== undefined) {
+    const contract = c.contract;
+    if (!contract || typeof contract !== 'object' || Array.isArray(contract)) errors.push('bad-contract');
+    else {
+      const positive = (v) => Number.isSafeInteger(v) && v > 0;
+      for (const key of ['perfect', 'fruit', 'fruitStreak', 'maxThrows']) {
+        if (contract[key] !== undefined && !positive(contract[key])) errors.push('bad-contract-' + key);
+      }
+      if (contract.flawless !== undefined && typeof contract.flawless !== 'boolean') errors.push('bad-contract-flawless');
+      const fruitCount = Array.isArray(c.fruits) ? c.fruits.length : 0;
+      if ((contract.fruit || 0) > fruitCount || (contract.fruitStreak || 0) > fruitCount) errors.push('contract-fruit-unreachable');
+      if (contract.maxThrows && Math.max(c.goal, contract.perfect || 0, contract.fruitStreak || 0) > contract.maxThrows)
+        errors.push('contract-budget-unreachable');
+    }
+  }
 
   // Bounded duration: par must exist and be sane.
   if (!c.par || c.par.ticks < 60 || c.par.ticks > SIM_FPS * 600) errors.push('bad-par');
@@ -389,7 +560,10 @@ export function validateAllContent() {
   JOURNEY.forEach(check);
   TUTORIALS.forEach(check);
   CHALLENGES.forEach((ch) => check(ch.build()));
+  SKILL_CONTRACTS.forEach((ch) => check(ch.build()));
   const now = new Date();
+  check(weeklyContent(now));
+  check(weeklyContent(new Date(now.getTime() + 7 * DAY_MS)));
   for (let d = 0; d < 14; d++) {
     check(dailyContent(new Date(now.getTime() + d * 86400000)));
   }

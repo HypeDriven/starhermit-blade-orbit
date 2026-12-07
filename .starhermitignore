@@ -6,6 +6,7 @@ server.js
 data/
 test-results/
 knownissues.md
+todo.md
 # Unused by the game (an authored model the stage never loaded).
 assets/throwing-knife.glb
 

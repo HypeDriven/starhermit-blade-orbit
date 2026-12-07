@@ -13,7 +13,7 @@ listed once, at the end, under "Design intent not yet implemented".
 | Genre | Timing / rhythm target game, single input |
 | Players | 1, with asynchronous ranked comparison on the daily board |
 | Session | 20-90 s per stage; a Journey sitting is 5-10 min; a Daily is one attempt of about a minute |
-| Platforms | StarHermit engine 1.55.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime; keyboard, mouse, touch, gamepad |
+| Platforms | StarHermit engine 1.58.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime; keyboard, mouse, touch, gamepad |
 | Rendering | `starhermit:scene` (three.js-like names) for the stage, `starhermit:ui` (immediate mode) for the shell, `starhermit:draw` for the key art and drawn glyphs |
 | Hosting | One package (`starhermit.txt`): the engine loader `index.html` and `starhermit-files.json` written by `npm run package`; `score-script.js` is the platform script; `server.js` is a dev-only local server |
 
@@ -21,7 +21,7 @@ listed once, at the end, under "Design intent not yet implemented".
 
 | Path | Owns |
 |---|---|
-| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` for every action, `server=score-script.js`, `cover=cover.jpg` |
+| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` for every action, `server=score-script.js`, `cover=cover.jpg` |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry module: phase machine on the runtime's fixed steps, throw / undo / hint, countdown pre-roll, results and progression, snapshots, input routing (actions, playfield presses), lifecycle |
 | `native/screens.ts` | Top bar, HUD, rails, banner, captions, toast and every screen as `starhermit:ui`; layouts by window size; drawn glyphs (stars, diamonds, medal, check, throw icon) |
@@ -159,10 +159,11 @@ else 1. Mastery XP gains `10 * tier + 5 * stars`.
 
 | Mode | Entry | Content | Undo / hint | Rated |
 |---|---|---|---|---|
-| Journey | Title > Journey, or Play > Journey | 40 stages, 5 tiers x 8, stage 8 of each tier is a Mastery trial | No | Local stars |
+| Journey | Title > Journey, or Play > Journey | 40 stages in five tiers, with a boss wheel every fifth stage | No | Local stars |
 | Daily Challenge | Title or Play > Daily | `dailyContent(date)`: one seed per UTC day | No | Ranked (platform board, read-only) |
 | Practice | Play > Practice > Easy/Normal/Hard/Expert/Master | `practiceContent`: tier 1-5, fresh random seed each time | Yes, plus Restart | No |
 | Challenges | Play > Challenges | Flawless Edge, Ember Sprint, Thicket of Steel, Warden's Trial | No | No |
+| Contracts | Play > Contracts | One weekly objective and three fixed-speed skill trials | No | Personal best per contract |
 | Learn | Title > Learn to Play, or Play > Learn | 4 lessons with two-step banners | Yes | No |
 
 **Generator** (`generateStage(seed, tier t, index i)`): goal `4 + t + (i % 3)`; misses 3 (t <= 2), 2 (t 3-4), 1
@@ -174,6 +175,18 @@ Theme is chosen by a hash of the seed. Mastery stages add one blade to the goal 
 
 Journey tiers: First Throws (empty or near-empty wheel), Crowded Rings (4-6 hazard blades), Sigil Wards (sigils plus
 surging speed), Pulse Timber (pulse drive, thin margins), Grand Mastery (one miss; stage 40 allows none, goal 11).
+
+Current Journey wheels split when the final required throw lands. A clean throw can slice rim fruit for a bonus.
+Iron spikes occupy space on the rim and cost a miss when struck. Each boss has rotating armor whose speed and
+direction can differ from the wheel. Archived Journey replays rebuild the original stage layout from their saved version.
+
+**Armory.** The Iron Edge starts unlocked, the River Reed follows the first Journey clear, and the Oak Maul unlocks
+at 120 mastery XP. Each of the eight first boss clears earns a blade. Blades have different clearance requirements
+and precision windows. The equipped blade is saved and used in Journey and Practice.
+
+**Contracts.** The weekly wheel changes at 00:00 UTC on Monday and alternates between a fruit streak and a flawless
+clear. Steady Hand, Quick Measure, and Reverse Rhythm are short fixed-speed precision trials. The briefing gives
+the objective and throw allowance, and the HUD tracks progress.
 
 **Daily**: tier `2 + weekday % 4` (Sunday and Thursday tier 2, Monday/Friday 3, Tuesday/Saturday 4, Wednesday 5),
 index = weekday, id `daily-YYYY-MM-DD`, theme hashed from the date. The title's attract scene shows today's daily.
@@ -228,12 +241,13 @@ it opens.
 - **Modes**: card grid (name, description, ranked/casual meta); the same screen lists practice difficulties, challenges
   and lessons.
 - **Journey**: 40 square cells, locked ones dimmed and disabled, stars shown, mastery cells outlined in accent.
-- **Setup (briefing)**: goal, misses allowed, hazards, par, expected duration, players, ranked flag; Back / Begin.
+- **Setup (briefing)**: goal, misses allowed, hazards, par, expected duration, equipped blade or contract objective.
+- **Armory**: selectable blade cards show clearance, precision, and how to earn locked blades.
 - **Play HUD**: top-left block (Goal, Score, Combo, Misses, Time when limited, Pause); bottom centre Hint / Undo /
   THROW; hint line; countdown overlay; tutorial banner; caption strip.
 - **Pause**: Resume first, then Settings, Help, Restart stage, Leave round (danger colour).
-- **Results**: headline (Wheel Cleared! / Out of Misses / Sigil Struck / Time Expired), five-row breakdown plus total,
-  time and throw count, achievement chips, personal-best line, Menu / Retry / Next stage.
+- **Results**: outcome, score breakdown with fruit bonus where applicable, time and throw count, achievement chips,
+  personal best, and any newly unlocked boss blade.
 - **Leaderboards**: the StarHermit high-score board's top 20 (rank, nickname, score; the player's row highlighted);
   guests see "Sign in with StarHermit to see the leaderboards.".
 - **Help**: six rule cards, the control list with the bound keys, and the gamepad line. **Settings**: captions, colour
@@ -371,7 +385,7 @@ reposted.
 ## 12. StarHermit integration
 
 Manifest `starhermit.txt`: `name=Blade Orbit`, `launch=index.html`, `server=score-script.js`, `version=1.0.0`,
-`ruleset=v1`, `cover=cover.jpg`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`.
+`ruleset=v1`, `cover=cover.jpg`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`.
 
 | Feature | Status |
 |---|---|
@@ -481,9 +495,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -497,4 +511,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Graphics offers Auto and Custom through the engine. Auto measures GPU frame time where WebGPU reports it. The engine uses the lower of its benchmark and the known throughput on older phone and tablet GPUs. Custom can reduce the scene's shadow, anti-aliasing, ambient occlusion, bloom and grading settings. Wheel timing and interpolation still use the fixed simulation.

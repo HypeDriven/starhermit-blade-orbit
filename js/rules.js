@@ -17,10 +17,15 @@ export const TAU = Math.PI * 2;
 export const BLADE_HALF = 0.075;
 /** Angular half-width occupied by a protected marker (sigil). */
 export const MARKER_HALF = 0.105;
+/** Angular half-width occupied by a fixed metal spike. */
+export const SPIKE_HALF = 0.09;
 /** Extra safety margin added around every occupied slot. */
 export const SAFETY = 0.012;
 
-export const SLOT_HALF = { blade: BLADE_HALF + SAFETY, marker: MARKER_HALF + SAFETY };
+export const SLOT_HALF = { blade: BLADE_HALF + SAFETY, marker: MARKER_HALF + SAFETY, spike: SPIKE_HALF + SAFETY };
+export const PERFECT_PRECISION = 100;
+const FRUIT_HALF = 0.10;
+const DEFAULT_FRUIT_BONUS = 75;
 
 // ---------------------------------------------------------------------------
 // Deterministic random / hashing
@@ -129,7 +134,11 @@ export function angleDelta(a, b) {
  *   goal,                // blades that must be embedded
  *   missesAllowed,
  *   rotation,            // rotation profile (see above)
- *   preplaced,           // [{deg, type:'blade'|'marker'}]
+ *   preplaced,           // [{deg, type:'blade'|'marker'|'spike'}]
+ *   fruits,              // [{deg, bonus?}] collected on a successful throw
+ *   armor,               // [{deg, halfWidth, ratio?, phase?}], angular phase in degrees
+ *   blade,               // {id, halfWidth, precisionScale}, selected for the whole stage
+ *   split, contract,     // staged finish effect and optional extra goals
  *   par: {score, ticks},
  *   mechanics: [], theme, timeLimitTicks (0 = none)
  * }
@@ -164,6 +173,27 @@ export function createGame(content) {
     lastCommandId: null,
     events: [], // events produced by the most recent command (volatile, not hashed)
   };
+  if (content.split) state.split = true;
+  if (content.blade) state.blade = { ...content.blade };
+  if (content.contract) state.contract = { ...content.contract };
+  if (content.armor?.length) {
+    state.armor = content.armor.map(({ deg, halfWidth, ratio = 1, phase = 0 }) => ({
+      angle: normAngle(deg * Math.PI / 180),
+      halfWidth,
+      ratio,
+      phase: phase * Math.PI / 180,
+    }));
+  }
+  if (content.fruits?.length) {
+    state.fruits = content.fruits.map(({ deg, bonus = DEFAULT_FRUIT_BONUS }) => ({
+      angle: normAngle(deg * Math.PI / 180), bonus,
+    }));
+    state.fruitHits = 0;
+    state.fruitStreak = 0;
+    state.bestFruitStreak = 0;
+    state.score.fruit = 0;
+  }
+  if (state.split || state.blade || state.contract || state.armor || state.fruits) state.perfectHits = 0;
   return state;
 }
 
@@ -173,12 +203,18 @@ function normAngle(a) {
 
 export function totalScore(state) {
   const s = state.score;
-  return s.hits + s.precision + s.combo + s.timeBonus + s.missPenalty;
+  return s.hits + s.precision + s.combo + s.timeBonus + s.missPenalty + (s.fruit || 0);
 }
 
 /** Contact angle if a blade is thrown at `tick`: the target point is at angle 0 world-space. */
 export function contactAngle(state, tick) {
   return normAngle(-rotationAt(state.rotation, tick));
+}
+
+/** Armor shares the wheel's origin but may move at a different angular speed. */
+export function armorWorldAngle(state, armor, tick) {
+  const { startAngle } = state.rotation;
+  return startAngle + armor.angle + armor.phase + armor.ratio * (rotationAt(state.rotation, tick) - startAngle);
 }
 
 // ---------------------------------------------------------------------------
@@ -198,46 +234,104 @@ export function legalActions(state) {
 
 /**
  * Preview the outcome of a throw at `tick` without mutating state.
- * Returns { outcome:'embed'|'hit-blade'|'hit-marker', contact, clearance, blocker }.
+ * Returns the impact, edge clearance and binding hazard, plus any fruit the
+ * blade can collect on a clear path.
  * Used by hint systems, keyboard aim preview, and validation.
  */
 export function previewThrow(state, tick) {
   const contact = contactAngle(state, tick);
+  const bladeHalf = state.blade?.halfWidth ?? BLADE_HALF;
   let best = null;
   for (const slot of state.slots) {
     const d = Math.abs(angleDelta(contact, slot.angle));
-    const clearance = d - (SLOT_HALF[slot.type] + BLADE_HALF);
+    const half = slot.embedded ? bladeHalf + SAFETY : SLOT_HALF[slot.type];
+    const clearance = d - (half + bladeHalf);
     // Track the tightest gap (min clearance), not min centre-to-centre distance:
     // SLOT_HALF is type-dependent so the nearest slot is not always the binding one.
     // The same rule picks the blocker: slot order in the array must never decide
     // which hazard was struck when two overlapping slots both block the contact.
     if (!best || clearance < best.clearance) best = { d, slot, clearance };
   }
+  for (const armor of state.armor ?? []) {
+    const world = armorWorldAngle(state, armor, tick);
+    const clearance = Math.abs(angleDelta(0, world)) - (armor.halfWidth + bladeHalf + SAFETY);
+    if (!best || clearance < best.clearance) {
+      best = { clearance, slot: { type: 'armor', angle: normAngle(world + contact) } };
+    }
+  }
   if (best && best.clearance < 0) {
     return {
-      outcome: best.slot.type === 'marker' ? 'hit-marker' : 'hit-blade',
+      outcome: 'hit-' + best.slot.type,
       contact, clearance: 0, blocker: { ...best.slot },
     };
   }
   const clearance = best ? Math.max(0, best.clearance) : Math.PI;
-  return { outcome: 'embed', contact, clearance, blocker: null };
+  const preview = { outcome: 'embed', contact, clearance, blocker: null };
+  if (state.fruits?.length) {
+    preview.fruits = state.fruits.filter((fruit) => Math.abs(angleDelta(contact, fruit.angle)) <= FRUIT_HALF + bladeHalf);
+  }
+  return preview;
 }
 
 /** Max useful clearance for precision scoring (half of largest possible gap arc). */
 const MAX_CLEARANCE = 0.55;
 
+function precisionPoints(state, clearance) {
+  return Math.round(100 * Math.min(1, clearance / (MAX_CLEARANCE * (state.blade?.precisionScale ?? 1))));
+}
+
 /** Find the best throw tick within `horizon` ticks ahead (hint system). */
 export function findBestThrowTick(state, horizon = 1200) {
   let bestTick = state.tick;
   let bestClear = -1;
-  for (let t = state.tick; t < state.tick + horizon; t++) {
+  let bestFruit = false;
+  const seekFruit = state.contract && (
+    (state.contract.fruit ?? 0) > (state.fruitHits ?? 0) ||
+    (state.contract.fruitStreak ?? 0) > (state.bestFruitStreak ?? 0)
+  );
+  const seekPerfect = (state.contract?.perfect ?? 0) > (state.perfectHits ?? 0);
+  const end = state.contract && state.timeLimitTicks
+    ? Math.min(state.tick + horizon, state.timeLimitTicks)
+    : state.tick + horizon;
+  for (let t = state.tick; t < end; t++) {
     const p = previewThrow(state, t);
-    if (p.outcome === 'embed' && p.clearance > bestClear) {
+    if (p.outcome !== 'embed') continue;
+    const collectsFruit = !!(seekFruit && p.fruits?.length);
+    // Waiting another turn for extra clearance gives no benefit once the
+    // throw already meets the contract's target.
+    if ((seekFruit || seekPerfect) && (!seekFruit || collectsFruit) &&
+        (!seekPerfect || precisionPoints(state, p.clearance) === PERFECT_PRECISION)) {
+      return { tick: t, ticksAway: t - state.tick, clearance: p.clearance };
+    }
+    if ((collectsFruit && !bestFruit) || (collectsFruit === bestFruit && p.clearance > bestClear)) {
       bestClear = p.clearance;
       bestTick = t;
+      bestFruit = collectsFruit;
     }
   }
   return { tick: bestTick, ticksAway: bestTick - state.tick, clearance: bestClear };
+}
+
+function collectFruit(state, fruit, events) {
+  if (state.fruitHits === undefined) return;
+  if (!fruit?.length) { state.fruitStreak = 0; return; }
+  state.fruits = state.fruits.filter((item) => !fruit.includes(item));
+  state.fruitStreak += 1;
+  state.bestFruitStreak = Math.max(state.bestFruitStreak, state.fruitStreak);
+  for (const { angle, bonus } of fruit) {
+    state.fruitHits += 1;
+    state.score.fruit += bonus;
+    events.push({ type: 'fruit', angle, bonus, total: state.fruitHits });
+  }
+}
+
+function objectiveComplete(state) {
+  if (state.embedded < state.goal) return false;
+  const contract = state.contract;
+  if (!contract) return true;
+  return (contract.perfect ?? 0) <= (state.perfectHits ?? 0) &&
+    (contract.fruit ?? 0) <= (state.fruitHits ?? 0) &&
+    (contract.fruitStreak ?? 0) <= (state.bestFruitStreak ?? 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -292,9 +386,7 @@ export function applyCommand(prev, cmd) {
     state.comboStreak += 1;
     state.bestCombo = Math.max(state.bestCombo, state.comboStreak);
 
-    const precisionPts = Math.round(
-      100 * Math.min(1, result.clearance / MAX_CLEARANCE)
-    );
+    const precisionPts = precisionPoints(state, result.clearance);
     const comboBonus = (state.comboStreak - 1) * 25;
     state.score.hits += 100;
     state.score.precision += precisionPts;
@@ -307,7 +399,9 @@ export function applyCommand(prev, cmd) {
       precision: precisionPts,
       combo: state.comboStreak,
     });
-    if (state.embedded >= state.goal) {
+    if (state.perfectHits !== undefined && precisionPts === PERFECT_PRECISION) state.perfectHits += 1;
+    collectFruit(state, result.fruits, events);
+    if (objectiveComplete(state)) {
       // time bonus computed once, at the moment of completion
       if (state.par.ticks > 0 && state.tick < state.par.ticks) {
         state.score.timeBonus = Math.min(
@@ -316,11 +410,13 @@ export function applyCommand(prev, cmd) {
         );
       }
       finalizeInPlace(state, 'won', 'goal-complete');
+      if (state.split) events.push({ type: 'split', angle: result.contact });
       events.push({ type: 'win', reason: 'goal-complete' });
     }
   } else {
     state.misses += 1;
     state.comboStreak = 0;
+    if (state.fruitStreak !== undefined) state.fruitStreak = 0;
     state.score.missPenalty -= result.outcome === 'hit-marker' ? 200 : 100;
     events.push({
       type: 'miss',
@@ -328,10 +424,14 @@ export function applyCommand(prev, cmd) {
       angle: result.contact,
       blocker: result.blocker,
     });
-    if (state.misses > state.missesAllowed) {
+    if (state.misses > state.missesAllowed || state.contract?.flawless) {
       finalizeInPlace(state, 'lost', result.outcome === 'hit-marker' ? 'marker-struck' : 'too-many-misses');
       events.push({ type: 'lose', reason: state.terminalReason });
     }
+  }
+  if (state.status === 'active' && state.contract?.maxThrows && state.commandCount >= state.contract.maxThrows) {
+    finalizeInPlace(state, 'lost', 'contract-exhausted');
+    events.push({ type: 'lose', reason: state.terminalReason });
   }
 
   state.events = events;
@@ -399,6 +499,10 @@ export function scoreReport(state) {
     invalid: state.invalidCount,
     ticks: state.tick,
     bestCombo: state.bestCombo,
+    ...(state.perfectHits !== undefined ? { perfectHits: state.perfectHits } : {}),
+    ...(state.fruitHits !== undefined ? {
+      fruitHits: state.fruitHits, fruitStreak: state.fruitStreak, bestFruitStreak: state.bestFruitStreak,
+    } : {}),
     par: { ...state.par },
   };
 }

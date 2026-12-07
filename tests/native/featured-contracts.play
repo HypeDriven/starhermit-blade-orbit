@@ -1,0 +1,22 @@
+# viewport 390x844
+# A portrait contract clear must satisfy the precision target before the wheel splits.
+until 400 =Play
+click =Play
+until 240 =Contracts
+click =Contracts
+until 200 =Steady Hand
+click =Steady Hand
+until 200 =Begin
+expect Land 3 perfect throws
+save skill-setup
+click =Begin
+frames 481
+key Space 2
+save skill-hit-1
+frames 312
+key Space 2
+save skill-hit-2
+frames 705
+key Space 2
+until 180 Wheel split!
+save skill-result
