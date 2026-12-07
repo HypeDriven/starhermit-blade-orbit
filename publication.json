@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.110555+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-01T22:52:38.12622+00:00",
+    "coverArtUpdatedAt": "2026-12-07T16:47:14.437091+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-01T22:52:38.10049+00:00",
+      "deployedAt": "2026-12-07T16:47:14.425718+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.55.0",
+      "engineVersion": "1.58.0",
       "deployWarning": null
     },
     "description": "Throw blades into a rotating wooden wheel, timing each strike to avoid embedded blades and glowing wards.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-01T22:52:38.230Z",
-  "sourceCommit": "6c35dbba0d02558eb299e42dc405d22ceef46c8f",
-  "bytesReceived": 2872195,
-  "archiveSha256": "4b1f6a95a07e8c95b70949130a10af9e2a6b6cefc4754c46e70179a4b3703bbb",
+  "publishedAt": "2026-12-07T16:47:14.513Z",
+  "sourceCommit": "4536d8caf9fa1e720f305d034a6a1cd8b9e5a877",
+  "bytesReceived": 2917618,
+  "archiveSha256": "c8ea08c2c76d67b69041503d2aa6fb79244e95a3d565dfa376402d79fa6b0e15",
   "indexSha256": "89104198d16417bde55dd1b04c555b5f392ab902716da94048e5d44b3b8ff0f6",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2872195,
+    "bytesReceived": 2917618,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.55.0",
+    "engineVersion": "1.58.0",
     "deployWarning": null
   },
   "liveVerification": {
